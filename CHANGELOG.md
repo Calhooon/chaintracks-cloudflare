@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.7.7] - 2026-11-28
+
+The bsv-rs floor at 0.8.15. No source line of this crate moves, no migration is added (the last is `0015_writer_lease.sql`), and `wrangler.toml` does not change:
+
+- The bsv-rs requirement is `0.8.15` (it was `0.8.14`; a caret requirement still, `default-features = false`, `features = ["block"]`). The tracked `Cargo.lock` moves bsv-rs alone (0.8.14 to 0.8.15, its version and checksum, with this crate's own version): 0.8.15 requires no dependency differently. `/health`'s `build` names 0.8.15.
+- 0.8.15 is the patched version of six advisories bsv-rs has published (its Security tab, read 2026-11-28): GHSA-f2rq-878r-pgxv, GHSA-jx5m-j63r-7fgw, GHSA-pfv3-7r7f-mhgh, GHSA-jjhc-7hvh-c3hm, GHSA-mp9c-g2q9-q3qw and GHSA-jgrp-wvcx-vxf3.
+- No other dependency's requirement moves.
+
 ## [0.7.6] - 2026-11-28
 
 The bsv-rs floor at 0.8.14. No source line of this crate moves, and no migration is added (the last is `0015_writer_lease.sql`):
