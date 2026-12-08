@@ -93,4 +93,15 @@ mod tests {
         assert_eq!(crates["rust-chaintracks"], env!("CARGO_PKG_VERSION"));
         assert!(crates.len() == 1 || crates["bsv-rs"].is_string());
     }
+
+    /// The Worker links bsv-rs 0.9.3 (the `block` feature alone), and
+    /// `/health` names the version the lock carries.
+    #[test]
+    fn health_names_the_bsv_rs_the_lock_carries() {
+        let value = super::health(&crate::rungs::definitions(
+            &crate::types::Chain::Main,
+            |_| None,
+        ));
+        assert_eq!(value["build"]["crates"]["bsv-rs"], "0.9.3");
+    }
 }

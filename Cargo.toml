@@ -43,7 +43,7 @@ hex = "0.4"
 url = "2"
 # The chain primitives (the header frame, the compact target, chain work,
 # sha256d) and the difficulty rule are bsv-rs's; the caret, one bsv-rs per lock.
-bsv-rs = { version = "0.8.15", default-features = false, features = ["block"] }
+bsv-rs = { version = "0.9.3", default-features = false, features = ["block"] }
 futures-util = "0.3"
 
 [dev-dependencies]
