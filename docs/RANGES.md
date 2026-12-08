@@ -33,7 +33,11 @@ answers bytes whether or not it ends in `.bin`.
 
 ## The limits
 
-- **The cap is 10,000 headers.** A `count` above it is answered as 10,000.
+- **The cap is 10,000 headers.** On the v2 path a `count` above it is
+  answered as 10,000. `/getHeaders` reads its parameters as the reference
+  service does: `height` 0 through 2147483647, `count` 1 through 10,000, each
+  given once in plain decimal, the last height asked within 2147483647;
+  anything else is 400 `ERR_INVALID_PARAMETER`.
 - **A count past the tip ends at the tip.** `X-Header-Count` says how many
   headers came, always `body length / 80`; it is at most the count asked.
 - **A start above the tip** answers 200 with an empty body and

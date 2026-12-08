@@ -534,20 +534,56 @@ async fn find_header_hex_for_block_hash(
     }
 }
 
-async fn get_headers(db: &worker::D1Database, env: &Env, url: &url::Url) -> Result<Response> {
-    let height: u32 = url
-        .query_pairs()
-        .find(|(k, _)| k == "height")
-        .and_then(|(_, v)| v.parse().ok())
-        .ok_or_else(|| Error::RustError("Missing ?height= parameter".into()))?;
-    let count: u32 = url
-        .query_pairs()
-        .find(|(k, _)| k == "count")
-        .and_then(|(_, v)| v.parse().ok())
-        .unwrap_or(1);
+/// The highest height a reference route takes (ts-stack
+/// `ChaintracksService.ts`, `0x7fffffff`).
+const MAX_HEIGHT: u32 = 0x7fff_ffff;
 
-    // Public cap only ; internal callers (R2 export) read full 100k files.
-    let count = count.min(10_000);
+/// The most headers one range answers (`/getHeaders`, the v2 path).
+const RANGE_CAP: u32 = 10_000;
+
+/// `/getHeaders`'s `height` and `count`, read as the reference service reads
+/// them (ts-stack `ChaintracksService.ts`, `parseUnsignedQuery`): each given
+/// once, in decimal with no sign and no leading zero; `height` 0 through
+/// `MAX_HEIGHT`, `count` 1 through `RANGE_CAP`, the last height asked within
+/// `MAX_HEIGHT`. `None` is the reference's 400.
+pub(crate) fn reference_range(url: &url::Url) -> Option<(u32, u32)> {
+    let once = |name: &str| {
+        let mut values = url.query_pairs().filter(|(k, _)| k == name).map(|(_, v)| v);
+        let value = values.next()?;
+        values.next().is_none().then_some(value)
+    };
+    let number = |text: &str, max: u32| {
+        let decimal = text == "0"
+            || (!text.is_empty()
+                && text.len() <= 10
+                && !text.starts_with('0')
+                && text.bytes().all(|b| b.is_ascii_digit()));
+        decimal
+            .then(|| text.parse::<u64>().ok())
+            .flatten()
+            .filter(|n| *n <= u64::from(max))
+            .map(|n| n as u32)
+    };
+    let height = number(&once("height")?, MAX_HEIGHT)?;
+    let count = number(&once("count")?, RANGE_CAP).filter(|c| *c >= 1)?;
+    (u64::from(height) + u64::from(count) - 1 <= u64::from(MAX_HEIGHT)).then_some((height, count))
+}
+
+/// The reference's answer to a parameter it refuses (ts-stack
+/// `ChaintracksService.ts`, `handleErr`).
+fn invalid_parameter() -> Result<Response> {
+    let body = serde_json::json!({
+        "status": "error",
+        "code": "ERR_INVALID_PARAMETER",
+        "description": "The request parameters are invalid."
+    });
+    Ok(Response::from_json(&body)?.with_status(400))
+}
+
+async fn get_headers(db: &worker::D1Database, env: &Env, url: &url::Url) -> Result<Response> {
+    let Some((height, count)) = reference_range(url) else {
+        return invalid_parameter();
+    };
     let edge = crate::edge::Edge::of(env);
     let key = crate::edge::Key::RangeV1 {
         start: height,
@@ -791,7 +827,7 @@ async fn handle_v2(
             };
             // Public cap mirrors the v1 route; huge counts truncate to what
             // exists (the vector expects X-Header-Count <= requested).
-            let count = count.min(10_000);
+            let count = count.min(RANGE_CAP);
             let edge = crate::edge::Edge::of(env);
             let key = crate::edge::Key::RangeV2 {
                 start: height,
@@ -1382,6 +1418,49 @@ mod tests {
         assert_eq!(
             super::info_ingestors(&Chain::Main, |_: &str| None, false).1,
             ["woc", "arcade", "bitails"].map(String::from).to_vec()
+        );
+    }
+
+    /// `/getHeaders` reads `height` and `count` as the reference service
+    /// does (ts-stack `ChaintracksService.ts`, `parseUnsignedQuery`): a
+    /// count over the cap, a count of 0 or none, a height missing or out of
+    /// range, a form that is not plain decimal, or a parameter given twice
+    /// is refused (its 400). To red: cap a count, default a missing one, or
+    /// take a missing height.
+    #[test]
+    fn get_headers_reads_its_parameters_as_the_reference_does() {
+        let read = |query: &str| {
+            super::reference_range(
+                &url::Url::parse(&format!("https://worker.test/getHeaders{query}")).unwrap(),
+            )
+        };
+        for refused in [
+            "?height=0&count=10001",
+            "?height=0&count=0",
+            "?height=0",
+            "?count=1",
+            "?height=&count=1",
+            "?height=x&count=1",
+            "?height=-1&count=1",
+            "?height=01&count=1",
+            "?height=+1&count=1",
+            "?height=0&count=1.5",
+            "?height=0&count=01",
+            "?height=2147483648&count=1",
+            "?height=99999999999&count=1",
+            "?height=2147483647&count=2",
+            "?height=0&height=1&count=1",
+            "?height=0&count=1&count=2",
+        ] {
+            assert_eq!(read(refused), None, "{refused}");
+        }
+        assert_eq!(read("?height=0&count=1"), Some((0, 1)));
+        assert_eq!(read("?height=0&count=10000"), Some((0, 10_000)));
+        assert_eq!(read("?count=5&height=950000"), Some((950_000, 5)));
+        assert_eq!(read("?height=2147483647&count=1"), Some((2_147_483_647, 1)));
+        assert_eq!(
+            read("?height=2147473648&count=10000"),
+            Some((2_147_473_648, 10_000))
         );
     }
 
