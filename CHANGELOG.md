@@ -11,6 +11,7 @@ bsv-rs 0.9.3, a `/getInfo` that reads two header rows and carries the reference'
 - **`/getHeaders` reads its parameters as the reference service does**, a change a caller can meet: `height` 0 through 2147483647 and `count` 1 through 10,000, each given once in plain decimal, the last height asked within 2147483647; anything else is answered 400 `{"status":"error","code":"ERR_INVALID_PARAMETER","description":"The request parameters are invalid."}`. A caller sending a count above 10,000, a count of 0 or no count, or no height, is answered 400 and asks instead with a count from 1 through 10,000 and a height. The v2 range path keeps its own parameters ([docs/RANGES.md](docs/RANGES.md)).
 - `/getInfo`'s `heightBulk` stays 0: every height is served from the one store, and the bulk files under `/headers/` are the operator's export, not a contract to take history from ([docs/RANGES.md](docs/RANGES.md), "The bulk files"), held by `height_bulk_is_0_every_height_is_served_from_the_one_store`.
 - A consumer of the chain-event feed that resumes below the journal's floor is answered as 0.7.0 answers it: HTTP 410 `cursorExpired` with the floor and the served tip, from a page and from a stream's reconnect, never a page with a hole ([docs/CHAIN-EVENTS.md](docs/CHAIN-EVENTS.md), "Feed 2: retention and the floor").
+- [docs/REFERENCE-DIFFERENCES.md](docs/REFERENCE-DIFFERENCES.md) names each place this service differs from the reference header service at its pin, with the reason.
 - No other dependency's requirement moves.
 
 ## [0.7.7] - 2026-11-28
