@@ -12,6 +12,7 @@ bsv-rs 0.9.3, a `/getInfo` that reads two header rows and carries the reference'
 - `/getInfo`'s `heightBulk` stays 0: every height is served from the one store, and the bulk files under `/headers/` are the operator's export, not a contract to take history from ([docs/RANGES.md](docs/RANGES.md), "The bulk files"), held by `height_bulk_is_0_every_height_is_served_from_the_one_store`.
 - A consumer of the chain-event feed that resumes below the journal's floor is answered as 0.7.0 answers it: HTTP 410 `cursorExpired` with the floor and the served tip, from a page and from a stream's reconnect, never a page with a hole ([docs/CHAIN-EVENTS.md](docs/CHAIN-EVENTS.md), "Feed 2: retention and the floor").
 - [docs/REFERENCE-DIFFERENCES.md](docs/REFERENCE-DIFFERENCES.md) names each place this service differs from the reference header service at its pin, with the reason.
+- [docs/BUDGET.md](docs/BUDGET.md) states, for each scheduled act and each kind of request, what starts it, its bound in statements, rows and outbound calls, and what it must never become; and what a held stream costs a minute.
 - No other dependency's requirement moves.
 
 ## [0.7.7] - 2026-11-28
