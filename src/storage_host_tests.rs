@@ -1065,6 +1065,29 @@ async fn get_info_answers_the_reference_members_with_this_services_values() {
     assert_eq!(info["storageType"], "d1");
 }
 
+/// `heightBulk` is 0 (docs/REFERENCE-DIFFERENCES.md): every height is served
+/// from the one store, so there is no bulk tier below it, even where the
+/// store starts at a checkpoint (the reference answers the live range's
+/// lowest height less one). The bulk files under `/headers/` are the
+/// operator's export and no D1 row says where they end. To red: serve the
+/// store's lowest height, or the export's top, as `heightBulk`.
+#[tokio::test]
+async fn height_bulk_is_0_every_height_is_served_from_the_one_store() {
+    let db = SqliteDb::migrated();
+    let (x, _y, a) = chain_to_a(&db).await;
+    assert!(x.height > 0);
+    let info = serde_json::to_value(get_info(&db, &Chain::Main).await.unwrap()).unwrap();
+    assert_eq!(info["heightBulk"], 0, "{info}");
+    assert_eq!(info["heightLive"], a.height);
+    assert_eq!(
+        find_header_for_height(&db, x.height)
+            .await
+            .unwrap()
+            .map(|h| h.hash),
+        Some(x.hash)
+    );
+}
+
 // ─── The range routes: a linked run from the start (docs/RANGES.md) ─────────
 
 /// The heights of a range answer, read back from its bytes.

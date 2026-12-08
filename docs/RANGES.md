@@ -59,3 +59,11 @@ once; after it a consumer asks only above its own tip, a few rows a block.
 The bulk files under `/headers/` (100,000 headers a file, written by the
 operator's export, which refuses a file with a hole) are served from R2 and
 read no D1 row.
+
+## The bulk files
+
+The bulk files are not a contract a consumer may take history from: the
+operator writes them when it runs the export, so they may end anywhere below
+the tip, and nothing this service answers says where they end
+(`/getInfo`'s `heightBulk` is 0, every height being served from the one
+store). A consumer takes its history from the range routes above.
