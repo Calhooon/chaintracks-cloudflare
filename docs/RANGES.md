@@ -43,14 +43,14 @@ answers bytes whether or not it ends in `.bin`.
 - **Lifetimes** are CHAIN-EVENTS.md's, "The header routes' lifetimes": a
   range that reaches within 400 heights of the served tip is never answered
   with a cacheable lifetime. A range is settled, and may be kept at the edge,
-  only when it is whole (`X-Header-Count` equal to the count asked) and its
+  only when it is whole (`X-Header-Count` equal to the count asked, after the 10,000 cap) and its
   last height is below that line.
 
 ## Its cost
 
 Two D1 queries a call: the served ceiling with the tip (one row), and the
 active rows in `[H, H + count)` through the `(is_active, height)` index,
-about `count` rows. Copying a chain of 980,000 headers at the cap is about 98 calls,
+about `count` rows. Copying the chain at the cap is one call per 10,000 heights,
 once; after it a consumer asks only above its own tip, a few rows a block.
 The bulk files under `/headers/` (100,000 headers a file, written by the
 operator's export, which refuses a file with a hole) are served from R2 and
