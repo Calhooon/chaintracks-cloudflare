@@ -904,3 +904,89 @@ fn no_statement_of_the_service_deletes_a_header_row_or_writes_its_row_id() {
         sources.len() + crate::host_harness::migrations().len()
     );
 }
+
+// ─── The range routes: a linked run from the start (docs/RANGES.md) ─────────
+
+/// The heights of a range answer, read back from its bytes.
+async fn range(db: &SqliteDb, start: u32, count: u32) -> Vec<(u32, String)> {
+    let hex = crate::storage::headers_hex_under(db, crate::storage::Ceiling::All, start, count)
+        .await
+        .unwrap();
+    let bytes = hex::decode(&hex).unwrap();
+    assert_eq!(bytes.len() % 80, 0, "80 bytes a header");
+    bytes
+        .chunks(80)
+        .enumerate()
+        .map(|(i, c)| {
+            let h = BlockHeader::from_bytes(c, start + i as u32).unwrap();
+            (h.height, h.hash)
+        })
+        .collect()
+}
+
+/// The range answers the headers served at consecutive heights from its
+/// start, each the parent of the next: a count past the tip ends at the
+/// tip, a start above the tip answers nothing, a height the active chain
+/// lacks ends the run before it, and at a height with two active rows the
+/// run carries the newest (the one the height routes serve) and ends where
+/// the next height does not name it. To red: answer every active row in
+/// the span (the run with a hole), or the oldest row at a doubled height.
+#[tokio::test]
+async fn a_range_is_a_linked_run_from_its_start_and_never_carries_a_hole() {
+    let db = SqliteDb::migrated();
+    let (x, y, a) = chain_to_a(&db).await;
+    let b = header(H + 1, "b", &a.hash);
+    insert_header(&db, regtest(), &b).await.unwrap();
+    let whole = vec![
+        (x.height, x.hash.clone()),
+        (y.height, y.hash.clone()),
+        (a.height, a.hash.clone()),
+        (b.height, b.hash.clone()),
+    ];
+    assert_eq!(range(&db, H - 2, 4).await, whole, "the run");
+    assert_eq!(
+        range(&db, H - 2, 10_000).await,
+        whole,
+        "past the tip: to the tip"
+    );
+    assert_eq!(range(&db, H - 1, 2).await, whole[1..3], "a span inside");
+    assert!(
+        range(&db, H + 2, 5).await.is_empty(),
+        "above the tip: nothing"
+    );
+    assert!(
+        range(&db, H - 3, 5).await.is_empty(),
+        "a start the chain lacks"
+    );
+
+    // A hole: an active row above a height the active chain lacks.
+    let far = header(H + 3, "far above", &block_hash("a block not stored"));
+    land(&db, &far, true);
+    assert_eq!(
+        range(&db, H - 2, 10).await,
+        whole,
+        "the run ends at the hole"
+    );
+    assert_eq!(
+        range(&db, H + 3, 1).await,
+        vec![(far.height, far.hash.clone())]
+    );
+
+    // Two active rows at H: the newest is served, and b does not name it.
+    let twin = header(H, "a twin", &y.hash);
+    land(&db, &twin, true);
+    assert_eq!(
+        range(&db, H - 2, 10).await,
+        vec![
+            whole[0].clone(),
+            whole[1].clone(),
+            (twin.height, twin.hash.clone())
+        ],
+        "the newest row at a doubled height, and the run ends above it"
+    );
+    let served = crate::storage::find_header_for_height(&db, H)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(served.hash, twin.hash, "the row the height routes serve");
+}

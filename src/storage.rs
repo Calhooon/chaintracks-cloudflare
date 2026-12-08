@@ -2077,8 +2077,15 @@ pub async fn served_ceiling_and_tip(db: &impl HeaderDb) -> worker::Result<(Ceili
     Ok((ceiling, row.tip_height.map(|h| h as u32)))
 }
 
-/// `count` headers from `start` as hex, clipped to `ceiling` (the routes,
-/// the ceiling read with the tip by [`served_ceiling_and_tip`]).
+/// `count` headers from `start` as hex, clipped to `ceiling` (the range
+/// routes, the ceiling read with the tip by [`served_ceiling_and_tip`]).
+///
+/// The answer is a linked run: the header served at each height from
+/// `start` (the active row, the newest where two are active, as the
+/// height routes serve it), each the parent of the next. It ends before
+/// the first height the active chain does not hold, or whose served header
+/// does not name the one below it, so a range never carries a hole and
+/// its length says how far the run went (docs/RANGES.md).
 pub async fn headers_hex_under(
     db: &impl HeaderDb,
     ceiling: Ceiling,
@@ -2093,7 +2100,36 @@ pub async fn headers_hex_under(
     if count == 0 {
         return Ok(String::new());
     }
-    get_headers_hex(db, start, count).await
+    let mut rows: Vec<HeaderRow> = Query::new(sql_active_headers_from_to())
+        .bind(start)
+        .bind(start.saturating_add(count))
+        .all(db)
+        .await?;
+    // By height, then the newest row first: the row the height routes serve.
+    rows.sort_by(|a, b| {
+        let key = |r: &HeaderRow| (r.height.unwrap_or(0.0), -r.header_id.unwrap_or(0.0));
+        key(a)
+            .partial_cmp(&key(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut hex_str = String::with_capacity(rows.len() * 160);
+    let mut below: Option<BlockHeader> = None;
+    for row in rows {
+        let header = row.into_block_header();
+        let next = below.as_ref().map_or(start, |b| b.height.saturating_add(1));
+        if below.as_ref().is_some_and(|b| header.height == b.height) {
+            continue; // an older row at a height already served
+        }
+        let linked = below
+            .as_ref()
+            .is_none_or(|b| header.previous_hash.eq_ignore_ascii_case(&b.hash));
+        if header.height != next || !linked {
+            break;
+        }
+        hex_str.push_str(&hex::encode(header.to_bytes()));
+        below = Some(header);
+    }
+    Ok(hex_str)
 }
 
 /// The served tip: the chain tip once the store is re-validated, before that

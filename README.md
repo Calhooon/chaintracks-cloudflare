@@ -30,7 +30,8 @@ reconnect behavior; [docs/SPLITS.md](docs/SPLITS.md) defines the version-2
 queries (`/findHeaderHexForHeight`, `/isValidRootForHeight` and the
 `/chaintracks/v2` and `/v2` views), bulk sync, link checks and controlled
 repair routes under `/admin/`. It does not require clients to poll the whole
-chain. `/getInfo` carries `rungTips`, each configured courier's latest tip.
+chain. [docs/RANGES.md](docs/RANGES.md) is the contract of the range routes
+(`/getHeaders`, `/v2/headers`) a consumer copies the chain through. `/getInfo` carries `rungTips`, each configured courier's latest tip.
 
 ## Freshness on `/getInfo`
 
