@@ -226,6 +226,8 @@ pub struct ChaintracksInfo {
     pub chain: String,
     pub height_live: u32,
     pub height_bulk: u32,
+    /// The header rows the store holds, active and not: the span of the row
+    /// ids, two rows read (`storage::SQL_COUNT_HEADERS`).
     pub header_count: u64,
     pub is_syncing: bool,
     pub storage_type: String,

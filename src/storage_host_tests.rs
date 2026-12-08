@@ -703,3 +703,204 @@ async fn a_missing_announce_column_or_table_is_named_on_get_info_and_the_announc
         "absent when healthy"
     );
 }
+
+// ─── `/getInfo`'s `headerCount`: two rows read, the table's own count ──────
+
+/// `headerCount` as `/getInfo` answers it, against `COUNT(*)` of the table.
+async fn count_is_the_table_count(db: &SqliteDb, state: &str) -> u64 {
+    let info = get_info(db, &Chain::Main).await.unwrap();
+    let all: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM headers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(info.header_count, all as u64, "{state}");
+    info.header_count
+}
+
+/// A row the bulk writer's statement lands as given (`SQL_INSERT_HEADER`),
+/// active or not, with no check: the states no path refuses at the table.
+fn land(db: &SqliteDb, h: &BlockHeader, active: bool) {
+    db.conn()
+        .execute(
+            crate::storage::SQL_INSERT_HEADER,
+            rusqlite::params![
+                None::<i64>,
+                h.previous_hash,
+                h.height,
+                active,
+                false,
+                h.hash,
+                calculate_work(h.bits),
+                h.version,
+                h.merkle_root,
+                h.time,
+                h.bits,
+                h.nonce
+            ],
+        )
+        .unwrap();
+}
+
+/// `headerCount` equals the table's count in every state the service's
+/// writes leave: an empty store; a store whose lowest row is a checkpoint
+/// (nothing below it); a fork stored inactive; a reorg that moves the tip
+/// to it; a header offered twice (the second insert ignored); a batch that
+/// carries rows already stored; two active rows at one height and the sweep
+/// that clears one; an active row above a hole in the active heights; a
+/// batch rolled back by a failing statement. To red: count `MAX(header_id)`
+/// alone (the store's lowest row id is not 1 once a store starts past one),
+/// or count from one SELECT that names both MIN and MAX (a walk of the table).
+#[tokio::test]
+async fn the_header_count_equals_the_table_count_in_every_state_the_writes_leave() {
+    let db = SqliteDb::migrated();
+    assert_eq!(count_is_the_table_count(&db, "an empty store").await, 0);
+
+    // The floor: the store starts at a checkpoint, nothing below it.
+    let (_x, y, a) = chain_to_a(&db).await;
+    assert_eq!(count_is_the_table_count(&db, "x, y, a").await, 3);
+
+    // A fork stored inactive, then the reorg onto it.
+    let a2 = header(H, "a prime", &y.hash);
+    insert_header(&db, regtest(), &a2).await.unwrap();
+    assert_eq!(count_is_the_table_count(&db, "a fork").await, 4);
+    let b2 = header(H + 1, "b prime", &a2.hash);
+    let r = insert_header(&db, regtest(), &b2).await.unwrap();
+    assert_eq!(r.reorg_depth, 1, "{r:?}");
+    assert_eq!(count_is_the_table_count(&db, "the reorg").await, 5);
+
+    // A header offered again writes no row and spends no row id.
+    let again = insert_header(&db, regtest(), &a).await.unwrap();
+    assert!(again.dupe, "{again:?}");
+    let c2 = header(H + 2, "c prime", &b2.hash);
+    insert_header(&db, regtest(), &c2).await.unwrap();
+    assert_eq!(
+        count_is_the_table_count(&db, "a header offered twice").await,
+        6
+    );
+
+    // A batch that carries rows already stored, and new ones above them.
+    let d2 = header(H + 3, "d prime", &c2.hash);
+    let e2 = header(H + 4, "e prime", &d2.hash);
+    let batch = [b2.clone(), c2.clone(), d2.clone(), e2.clone()];
+    crate::storage::insert_headers_batch(&db, regtest(), &batch)
+        .await
+        .unwrap();
+    assert_eq!(
+        count_is_the_table_count(&db, "a batch over stored rows").await,
+        8
+    );
+
+    // Two active rows at one height, then the sweep that leaves one.
+    let twin = header(H + 3, "a twin of d prime", &c2.hash);
+    land(&db, &twin, true);
+    assert_eq!(
+        count_is_the_table_count(&db, "two active at one height").await,
+        9
+    );
+    crate::storage::dedupe_active_heights(&db).await.unwrap();
+    assert_eq!(count_is_the_table_count(&db, "after the sweep").await, 9);
+
+    // An active row above a hole in the active heights.
+    let far = header(H + 40, "far above", &block_hash("a block not stored"));
+    land(&db, &far, true);
+    assert_eq!(
+        count_is_the_table_count(&db, "a hole in the active heights").await,
+        10
+    );
+
+    // A batch one of whose statements fails lands nothing and spends no id.
+    let lost = header(H + 41, "rolled back", &far.hash);
+    let failing = db
+        .batch(vec![
+            Query::new(crate::storage::SQL_INSERT_HEADER)
+                .bind(None::<i64>)
+                .bind(lost.previous_hash.as_str())
+                .bind(lost.height)
+                .bind(false)
+                .bind(false)
+                .bind(lost.hash.as_str())
+                .bind(calculate_work(lost.bits))
+                .bind(lost.version)
+                .bind(lost.merkle_root.as_str())
+                .bind(lost.time)
+                .bind(lost.bits)
+                .bind(lost.nonce),
+            Query::new("INSERT INTO headers (hash) VALUES ('a row the schema refuses')"),
+        ])
+        .await;
+    assert!(failing.is_err(), "{failing:?}");
+    let after = header(H + 41, "after the rollback", &far.hash);
+    land(&db, &after, false);
+    assert_eq!(
+        count_is_the_table_count(&db, "after a rolled-back batch").await,
+        11
+    );
+}
+
+/// The count is the row ids' span, so it holds while no statement of the
+/// service removes a header row, replaces one, writes a row id, or moves
+/// one. Every source the Worker compiles and every migration is read for
+/// such a statement (the writer classifier in `sync.rs` names the DELETE
+/// head as text, and is the one line passed).
+#[test]
+fn no_statement_of_the_service_deletes_a_header_row_or_writes_its_row_id() {
+    let sources = [
+        ("consensus.rs", include_str!("consensus.rs")),
+        ("couriers.rs", include_str!("couriers.rs")),
+        ("d1.rs", include_str!("d1.rs")),
+        ("edge.rs", include_str!("edge.rs")),
+        ("events.rs", include_str!("events.rs")),
+        ("health.rs", include_str!("health.rs")),
+        ("lib.rs", include_str!("lib.rs")),
+        ("push.rs", include_str!("push.rs")),
+        ("r2.rs", include_str!("r2.rs")),
+        ("routes.rs", include_str!("routes.rs")),
+        ("rungs.rs", include_str!("rungs.rs")),
+        ("sse.rs", include_str!("sse.rs")),
+        ("storage.rs", include_str!("storage.rs")),
+        ("sync.rs", include_str!("sync.rs")),
+        ("tip_stream.rs", include_str!("tip_stream.rs")),
+        ("types.rs", include_str!("types.rs")),
+        ("woc.rs", include_str!("woc.rs")),
+    ];
+    let migrations = crate::host_harness::migrations();
+    assert!(migrations.len() >= 15);
+    let mut read = 0;
+    let shipped = sources
+        .iter()
+        .map(|(name, text)| {
+            // The unit tests at a file's end are not the Worker's.
+            let text = text.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
+            (name.to_string(), text.to_string())
+        })
+        .chain(migrations);
+    for (name, text) in shipped {
+        read += 1;
+        for (i, line) in text.lines().enumerate() {
+            let flat: String = line
+                .to_ascii_uppercase()
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .collect();
+            if name == "sync.rs" && flat == "\"DELETEFROMHEADERS\"," {
+                continue;
+            }
+            for refused in [
+                "DELETEFROMHEADERS",
+                "REPLACEINTOHEADERS",
+                "ORREPLACEINTOHEADERS",
+                "INTOHEADERSVALUES",
+                "INTOHEADERS(HEADER_ID",
+                "SETHEADER_ID",
+                ",HEADER_ID=",
+                "DROPTABLEHEADERS",
+            ] {
+                assert!(!flat.contains(refused), "{name}:{}: {line}", i + 1);
+            }
+        }
+    }
+    assert_eq!(
+        read,
+        sources.len() + crate::host_harness::migrations().len()
+    );
+}
