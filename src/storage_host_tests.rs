@@ -1088,6 +1088,119 @@ async fn height_bulk_is_0_every_height_is_served_from_the_one_store() {
     );
 }
 
+/// Every member `/getInfo` served at v0.7.7, with its JSON type, written out
+/// so a change that drops, renames or retypes one fails here; then the
+/// reference's members. The optional ones are absent until their record
+/// exists and keep their type when present.
+const GET_INFO_MEMBERS: [(&str, &str); 27] = [
+    // Served at v0.7.7 on every answer.
+    ("chain", "string"),
+    ("heightLive", "number"),
+    ("heightBulk", "number"),
+    ("headerCount", "number"),
+    ("isSyncing", "boolean"),
+    ("storageType", "string"),
+    ("lastSyncedAt", "string"),
+    ("lastSyncedHeight", "number"),
+    ("rungTips", "array"),
+    // Served at v0.7.7 when present.
+    ("lastPassAt", "string"),
+    ("linkState", "object"),
+    ("tipAnnounceFailures", "number"),
+    ("tipAnnounceStuckTotal", "number"),
+    ("tipAnnounceSchemaFault", "string"),
+    ("liveLagBlocks", "number"),
+    ("lastSeenHeight", "number"),
+    ("lastSeenAt", "string"),
+    ("lastSyncError", "string"),
+    ("lastSyncErrorAt", "string"),
+    ("syncSchemaFault", "string"),
+    ("validatedHeight", "number"),
+    ("validationComplete", "boolean"),
+    ("validationFault", "string"),
+    // The reference's (`ChaintracksInfoApi`), from 0.8.0.
+    ("storage", "string"),
+    ("bulkIngestors", "array"),
+    ("liveIngestors", "array"),
+    ("packages", "array"),
+];
+
+fn json_type(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+/// `/getInfo` keeps every member it served at v0.7.7 with the same name and
+/// JSON type, beside the reference's: with every optional record present the
+/// answer is exactly `GET_INFO_MEMBERS`; from a fresh store, every member
+/// served on every answer is there (the two that read a sync record may be
+/// `null`, as at v0.7.7). To red: drop, rename or retype a member.
+#[tokio::test]
+async fn get_info_keeps_every_member_it_served_at_v0_7_7_with_its_type() {
+    let full = crate::types::ChaintracksInfo {
+        chain: "main".into(),
+        height_live: 3,
+        height_bulk: 0,
+        header_count: 3,
+        is_syncing: false,
+        storage_type: "d1".into(),
+        storage: "d1".into(),
+        bulk_ingestors: vec!["upstream-chaintracks".into()],
+        live_ingestors: vec!["woc".into()],
+        packages: crate::health::packages(),
+        last_synced_at: Some("2026-12-08T00:00:00Z".into()),
+        last_pass_at: Some("2026-12-08T00:00:00Z".into()),
+        link_state: Some(serde_json::json!({"linked": true})),
+        last_synced_height: Some(3),
+        tip_announce_failures: Some(0),
+        tip_announce_stuck_total: Some(0),
+        tip_announce_schema_fault: Some("fault".into()),
+        live_lag_blocks: Some(0),
+        last_seen_height: Some(3),
+        rung_tips: Vec::new(),
+        last_seen_at: Some("2026-12-08T00:00:00Z".into()),
+        last_sync_error: Some("fault".into()),
+        last_sync_error_at: Some("2026-12-08T00:00:00Z".into()),
+        sync_schema_fault: Some("fault".into()),
+        validated_height: Some(3),
+        validation_complete: Some(true),
+        validation_fault: Some("fault".into()),
+    };
+    let full = serde_json::to_value(&full).unwrap();
+    let served: Vec<(&str, &str)> = full
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(name, value)| (name.as_str(), json_type(value)))
+        .collect();
+    let mut want = GET_INFO_MEMBERS.to_vec();
+    want.sort();
+    let mut served = served;
+    served.sort();
+    assert_eq!(served, want);
+
+    let db = SqliteDb::migrated();
+    chain_to_a(&db).await;
+    let info = serde_json::to_value(get_info(&db, &Chain::Main).await.unwrap()).unwrap();
+    for (member, kind) in &GET_INFO_MEMBERS[..9] {
+        let got = json_type(&info[*member]);
+        let nullable = matches!(*member, "lastSyncedAt" | "lastSyncedHeight");
+        assert!(
+            got == *kind || (nullable && got == "null"),
+            "{member}: {got}, not {kind}: {info}"
+        );
+    }
+    for (member, kind) in &GET_INFO_MEMBERS[23..] {
+        assert_eq!(json_type(&info[*member]), *kind, "{member}: {info}");
+    }
+}
+
 // ─── The range routes: a linked run from the start (docs/RANGES.md) ─────────
 
 /// The heights of a range answer, read back from its bytes.
