@@ -129,12 +129,15 @@ pub(crate) fn sql_active_headers_between() -> String {
 // the literal main `d2317f2` ran, so the worker path and the host harness can
 // never drift apart on the text they execute.
 
-/// The header count (`/getInfo`'s `headerCount`): the span of the row ids,
-/// the highest `header_id` less the lowest plus one (0 for an empty store),
-/// two seeks of one row each. It is the table's count because no statement
-/// of the service deletes a header row or writes a row id (SQLite gives a
-/// new row the highest id plus one), held by
-/// `storage_host_tests::no_statement_of_the_service_deletes_a_header_row_or_writes_its_row_id`.
+/// `/getInfo`'s `headerCount`: the span of the row ids, the highest
+/// `header_id` less the lowest plus one (0 for an empty store), two seeks of
+/// one row each. It equals the number of header rows while no row is
+/// removed: SQLite gives a new row the highest id plus one, and no statement
+/// of the service deletes a header row or writes a row id, held by
+/// `storage_host_tests::no_statement_of_the_service_deletes_a_header_row_or_writes_its_row_id`
+/// over every source file under `src/` the Worker compiles and every
+/// migration. A row removed
+/// from inside the range of ids leaves a hole the ids keep.
 pub(crate) const SQL_COUNT_HEADERS: &str = "SELECT COALESCE((SELECT MAX(header_id) FROM headers) - (SELECT MIN(header_id) FROM headers) + 1, 0) AS cnt";
 
 /// The sync freshness row (`/getInfo`).

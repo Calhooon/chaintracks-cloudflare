@@ -837,72 +837,190 @@ async fn the_header_count_equals_the_table_count_in_every_state_the_writes_leave
     );
 }
 
-/// The count is the row ids' span, so it holds while no statement of the
-/// service removes a header row, replaces one, writes a row id, or moves
-/// one. Every source the Worker compiles and every migration is read for
-/// such a statement (the writer classifier in `sync.rs` names the DELETE
-/// head as text, and is the one line passed).
+/// The count is the row ids' span, equal to the number of rows while no row
+/// is removed, so it holds while no statement of the service removes a
+/// header row, replaces one, or writes a row id. Every source file under
+/// `src/` is read (found by walking the folder: a module added later is read
+/// with no change here), but the test-only modules `lib.rs` declares under
+/// `#[cfg(test)]`, and every migration. Each file is read whole but its unit
+/// test modules, and flattened (`flat_sql`), so a statement split over
+/// lines, over a string continuation or over quotes is read as one. The writer classifier in
+/// `sync.rs` names the DELETE head as text, and is the one list passed.
 #[test]
 fn no_statement_of_the_service_deletes_a_header_row_or_writes_its_row_id() {
-    let sources = [
-        ("consensus.rs", include_str!("consensus.rs")),
-        ("couriers.rs", include_str!("couriers.rs")),
-        ("d1.rs", include_str!("d1.rs")),
-        ("edge.rs", include_str!("edge.rs")),
-        ("events.rs", include_str!("events.rs")),
-        ("health.rs", include_str!("health.rs")),
-        ("lib.rs", include_str!("lib.rs")),
-        ("push.rs", include_str!("push.rs")),
-        ("r2.rs", include_str!("r2.rs")),
-        ("routes.rs", include_str!("routes.rs")),
-        ("rungs.rs", include_str!("rungs.rs")),
-        ("sse.rs", include_str!("sse.rs")),
-        ("storage.rs", include_str!("storage.rs")),
-        ("sync.rs", include_str!("sync.rs")),
-        ("tip_stream.rs", include_str!("tip_stream.rs")),
-        ("types.rs", include_str!("types.rs")),
-        ("woc.rs", include_str!("woc.rs")),
-    ];
+    let sources = worker_sources();
+    for must in ["lib.rs", "storage.rs", "sync.rs", "routes.rs"] {
+        assert!(
+            sources.iter().any(|(name, _)| name == must),
+            "the walk of src/ did not find {must}"
+        );
+    }
     let migrations = crate::host_harness::migrations();
     assert!(migrations.len() >= 15);
-    let mut read = 0;
-    let shipped = sources
-        .iter()
-        .map(|(name, text)| {
-            // The unit tests at a file's end are not the Worker's.
-            let text = text.split("\n#[cfg(test)]\nmod tests {").next().unwrap();
-            (name.to_string(), text.to_string())
-        })
-        .chain(migrations);
-    for (name, text) in shipped {
-        read += 1;
-        for (i, line) in text.lines().enumerate() {
-            let flat: String = line
-                .to_ascii_uppercase()
-                .chars()
-                .filter(|c| !c.is_whitespace())
-                .collect();
-            if name == "sync.rs" && flat == "\"DELETEFROMHEADERS\"," {
+    for (name, text) in sources.into_iter().chain(migrations) {
+        if let Some(refused) = refused_header_statement(&name, &text) {
+            panic!("{name}: a statement that removes a header row or writes a row id ({refused})");
+        }
+    }
+}
+
+/// The guard's reader refuses each form a statement can take in a source:
+/// on one line, split over lines, over a Rust string continuation, over
+/// quotes, or with its table computed.
+#[test]
+fn the_count_guard_reads_a_statement_split_over_lines() {
+    for planted in [
+        "const X: &str = \"DELETE FROM headers WHERE height < ?1\";",
+        "const X: &str = \"DELETE FROM \\\n    headers WHERE height < ?1\";",
+        "const X: &str = \"DELETE\n FROM headers WHERE height < ?1\";",
+        "const X: &str = \"delete from \\\"headers\\\" where height < ?1\";",
+        "let q = format!(\"DELETE FROM {} WHERE height < ?1\", table);",
+        "const X: &str = \"INSERT OR REPLACE INTO headers (hash) VALUES (?1)\";",
+        "const X: &str = \"UPDATE OR REPLACE headers SET is_active = 1\";",
+        "const X: &str = \"INSERT INTO headers (header_id, hash) VALUES (?1, ?2)\";",
+        "const X: &str = \"UPDATE headers SET header_id = ?1\";",
+        "const X: &str = \"DROP TABLE headers\";",
+    ] {
+        assert!(
+            refused_header_statement("planted.rs", planted).is_some(),
+            "not refused: {planted}"
+        );
+    }
+    assert_eq!(
+        refused_header_statement(
+            "planted.rs",
+            "const X: &str = \"UPDATE headers SET is_active = 0 WHERE height > ?1\";"
+        ),
+        None
+    );
+    // A unit-test module is passed; the source after it is read.
+    let tests =
+        "fn a() {}\n#[cfg(test)]\nmod tests {\n    const T: &str = \"DELETE FROM headers\";\n}\n";
+    assert_eq!(
+        refused_header_statement("planted.rs", &without_test_modules(tests)),
+        None
+    );
+    let after =
+        format!("{tests}const X: &str = \"DELETE FROM \\\n    headers WHERE height < ?1\";\n");
+    assert!(refused_header_statement("planted.rs", &without_test_modules(&after)).is_some());
+}
+
+/// The Worker's sources: every `*.rs` under `src/` but the modules `lib.rs`
+/// declares under `#[cfg(test)]`, each without its `#[cfg(test)]` modules.
+fn worker_sources() -> Vec<(String, String)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let lib = std::fs::read_to_string(root.join("lib.rs")).unwrap();
+    let lines: Vec<&str> = lib.lines().map(str::trim).collect();
+    let test_only: Vec<String> = lines
+        .windows(2)
+        .filter(|w| w[0] == "#[cfg(test)]")
+        .filter_map(|w| w[1].strip_prefix("mod ")?.strip_suffix(';'))
+        .map(|m| m.to_string())
+        .collect();
+    assert!(test_only.iter().any(|m| m == "storage_host_tests"));
+    let mut found = Vec::new();
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let file = entry.unwrap().path();
+            if file.is_dir() {
+                dirs.push(file);
                 continue;
             }
-            for refused in [
-                "DELETEFROMHEADERS",
-                "REPLACEINTOHEADERS",
-                "ORREPLACEINTOHEADERS",
-                "INTOHEADERSVALUES",
-                "INTOHEADERS(HEADER_ID",
-                "SETHEADER_ID",
-                ",HEADER_ID=",
-                "DROPTABLEHEADERS",
-            ] {
-                assert!(!flat.contains(refused), "{name}:{}: {line}", i + 1);
+            if file.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let relative = file.strip_prefix(&root).unwrap();
+            let module = relative
+                .components()
+                .next()
+                .unwrap()
+                .as_os_str()
+                .to_string_lossy()
+                .trim_end_matches(".rs")
+                .to_string();
+            if test_only.contains(&module) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).unwrap();
+            // The unit-test modules (`#[cfg(test)] mod .. {` to their closing
+            // brace at the line's start) are not the Worker's; all else is.
+            let text = without_test_modules(&text);
+            found.push((relative.to_string_lossy().into_owned(), text.to_string()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// `text` without its inline `#[cfg(test)]` modules, each from its
+/// attribute to the first closing brace at a line's start after it (the
+/// form `cargo fmt` gives a module at a file's top level).
+fn without_test_modules(text: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("\n#[cfg(test)]\nmod ") {
+        let module = &rest[at..];
+        // The end of the `mod` line.
+        let line = "\n#[cfg(test)]\n".len();
+        let Some(head) = module[line..].find('\n').map(|n| line + n) else {
+            break;
+        };
+        if !module[..head].ends_with('{') {
+            kept.push_str(&rest[..at + head]);
+            rest = &rest[at + head..];
+            continue;
+        }
+        kept.push_str(&rest[..at]);
+        match module.find("\n}\n") {
+            Some(close) => rest = &module[close + 2..],
+            None => {
+                rest = "";
+                break;
             }
         }
     }
-    assert_eq!(
-        read,
-        sources.len() + crate::host_harness::migrations().len()
-    );
+    kept.push_str(rest);
+    kept
+}
+
+/// A source flattened for the guard: upper case, without whitespace, string
+/// continuations, quotes or brackets, so a statement reads as one run.
+fn flat_sql(text: &str) -> String {
+    text.to_ascii_uppercase()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '\\' | '"' | '`' | '[' | ']'))
+        .collect()
+}
+
+/// The first form in `text` of a statement that removes a header row,
+/// replaces one, or writes a row id; the classifier list in `sync.rs`
+/// (`Fenced::writes_headers`) is passed by its whole text.
+fn refused_header_statement(name: &str, text: &str) -> Option<&'static str> {
+    let mut flat = flat_sql(text);
+    if name == "sync.rs" {
+        flat = flat.replacen(
+            "INSERTORIGNOREINTOHEADERS,INSERTINTOHEADERS,UPDATEHEADERS,DELETEFROMHEADERS,",
+            "",
+            1,
+        );
+    }
+    [
+        "DELETEFROMHEADERS",
+        "DELETEFROMMAIN.HEADERS",
+        "DELETEFROM{",
+        "REPLACEINTOHEADERS",
+        "REPLACEINTO{",
+        "ORREPLACEHEADERS",
+        "INTOHEADERSVALUES",
+        "INTOHEADERS(HEADER_ID",
+        "SETHEADER_ID",
+        ",HEADER_ID=",
+        "DROPTABLEHEADERS",
+        "DROPTABLEIFEXISTSHEADERS",
+    ]
+    .into_iter()
+    .find(|refused| flat.contains(refused))
 }
 
 // ─── The range routes: a linked run from the start (docs/RANGES.md) ─────────
