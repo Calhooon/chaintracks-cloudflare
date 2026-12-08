@@ -2,14 +2,10 @@
 pub(crate) fn health(rungs: &[crate::rungs::Definition]) -> serde_json::Value {
     // The crates the Worker carries: its own, and bsv-rs only when the lock
     // names it (a key for an absent dependency would read as drift).
-    let mut crates = serde_json::Map::new();
-    crates.insert(
-        "rust-chaintracks".into(),
-        serde_json::Value::from(env!("CARGO_PKG_VERSION")),
-    );
-    if let Some(version) = option_env!("CHAINTRACKS_BSV_RS") {
-        crates.insert("bsv-rs".into(), serde_json::Value::from(version));
-    }
+    let crates: serde_json::Map<_, _> = packages()
+        .into_iter()
+        .map(|p| (p.name, serde_json::Value::from(p.version)))
+        .collect();
     serde_json::json!({
         "service": "chaintracks",
         "status": "ok",
@@ -21,6 +17,22 @@ pub(crate) fn health(rungs: &[crate::rungs::Definition]) -> serde_json::Value {
             "crates": crates
         }
     })
+}
+
+/// The crates the Worker carries: its own, and bsv-rs only when the lock
+/// names it (`/health`'s `build.crates`, `/getInfo`'s `packages`).
+pub(crate) fn packages() -> Vec<crate::types::PackageInfo> {
+    let mut packages = vec![crate::types::PackageInfo {
+        name: "rust-chaintracks".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+    }];
+    if let Some(version) = option_env!("CHAINTRACKS_BSV_RS") {
+        packages.push(crate::types::PackageInfo {
+            name: "bsv-rs".into(),
+            version: version.into(),
+        });
+    }
+    packages
 }
 
 pub(crate) fn rung_span(rungs: &[crate::rungs::Definition]) -> serde_json::Value {

@@ -1023,6 +1023,48 @@ fn refused_header_statement(name: &str, text: &str) -> Option<&'static str> {
     .find(|refused| flat.contains(refused))
 }
 
+// ─── `/getInfo` carries the reference's members ─────────────────────────────
+
+/// `/getInfo` answers the reference's required members (ts-stack
+/// `ChaintracksClientApi.ts`, `ChaintracksInfoApi`) with this service's own
+/// values: `storage` is the store's kind, `"d1"`; `packages` names this crate
+/// and bsv-rs at the versions built, as `/health`'s `build.crates` does; the
+/// two ingestor lists are the route's (`routes::info_ingestors`), empty from
+/// the store. Every member served before keeps its value. To red: drop or
+/// rename one of the four, or serve `storage` as anything but the store's.
+#[tokio::test]
+async fn get_info_answers_the_reference_members_with_this_services_values() {
+    let db = SqliteDb::migrated();
+    let (_x, _y, a) = chain_to_a(&db).await;
+    let info = serde_json::to_value(get_info(&db, &Chain::Main).await.unwrap()).unwrap();
+    assert_eq!(info["storage"], "d1", "{info}");
+    assert_eq!(info["bulkIngestors"], serde_json::json!([]), "{info}");
+    assert_eq!(info["liveIngestors"], serde_json::json!([]), "{info}");
+    assert_eq!(
+        info["packages"],
+        serde_json::json!([
+            {"name": "rust-chaintracks", "version": env!("CARGO_PKG_VERSION")},
+            {"name": "bsv-rs", "version": "0.9.3"},
+        ]),
+        "{info}"
+    );
+    let health = crate::health::health(&[]);
+    for package in info["packages"].as_array().unwrap() {
+        let name = package["name"].as_str().unwrap();
+        assert_eq!(
+            health["build"]["crates"][name], package["version"],
+            "{name}"
+        );
+    }
+    // The values served before, unchanged.
+    assert_eq!(info["chain"], "main");
+    assert_eq!(info["heightLive"], a.height);
+    assert_eq!(info["heightBulk"], 0);
+    assert_eq!(info["headerCount"], 3);
+    assert_eq!(info["isSyncing"], false);
+    assert_eq!(info["storageType"], "d1");
+}
+
 // ─── The range routes: a linked run from the start (docs/RANGES.md) ─────────
 
 /// The heights of a range answer, read back from its bytes.

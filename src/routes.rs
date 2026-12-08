@@ -268,7 +268,36 @@ async fn get_info(db: &worker::D1Database, chain: &Chain, env: &Env) -> Result<R
     let mut info = storage::get_info(db, chain).await?;
     info.rung_tips =
         crate::rungs::for_config(&crate::rungs::configured(env, chain), info.rung_tips);
+    (info.bulk_ingestors, info.live_ingestors) = info_ingestors(
+        chain,
+        |key| env.var(key).ok().map(|v| v.to_string()),
+        env.durable_object(crate::tip_stream::BINDING).is_ok(),
+    );
     wrap_success(&info)
+}
+
+/// `/getInfo`'s `bulkIngestors` and `liveIngestors` (the reference's
+/// members): in bulk, the upstream peer's ranges the cron's catch-up reads
+/// when `UPSTREAM_CHAINTRACKS_URL` is set; live, the configured couriers
+/// (`rungs::definitions`) and the push source when its binding is present.
+pub(crate) fn info_ingestors(
+    chain: &Chain,
+    var: impl Fn(&str) -> Option<String>,
+    push_bound: bool,
+) -> (Vec<String>, Vec<String>) {
+    let bulk = var("UPSTREAM_CHAINTRACKS_URL")
+        .filter(|url| !url.is_empty())
+        .map(|_| "upstream-chaintracks".to_string())
+        .into_iter()
+        .collect();
+    let mut live: Vec<String> = crate::rungs::definitions(chain, var)
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    if push_bound {
+        live.push("tip-stream".to_string());
+    }
+    (bulk, live)
 }
 
 async fn current_height(db: &worker::D1Database) -> Result<Response> {
@@ -1325,6 +1354,37 @@ async fn event_response_v2(
 
 #[cfg(test)]
 mod tests {
+    /// `/getInfo`'s `bulkIngestors` and `liveIngestors` name what the deploy
+    /// takes headers from: the upstream peer's ranges in bulk when one is
+    /// configured; the configured couriers (three on main, one on test) and
+    /// the push source when its binding is present. To red: name a source
+    /// the deploy does not read, or leave out one it does.
+    #[test]
+    fn get_info_names_the_ingestors_the_deploy_reads() {
+        use crate::types::Chain;
+        let upstream = |key: &str| {
+            (key == "UPSTREAM_CHAINTRACKS_URL").then(|| "https://peer.example".to_string())
+        };
+        assert_eq!(
+            super::info_ingestors(&Chain::Main, upstream, true),
+            (
+                vec!["upstream-chaintracks".to_string()],
+                ["woc", "arcade", "bitails", "tip-stream"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
+        let blank = |key: &str| (key == "UPSTREAM_CHAINTRACKS_URL").then(String::new);
+        assert_eq!(
+            super::info_ingestors(&Chain::Test, blank, false),
+            (Vec::<String>::new(), vec!["woc".to_string()])
+        );
+        assert_eq!(
+            super::info_ingestors(&Chain::Main, |_: &str| None, false).1,
+            ["woc", "arcade", "bitails"].map(String::from).to_vec()
+        );
+    }
+
     #[test]
     fn test_wrap_success_format() {
         // Verify the wrapper format matches ChaintracksService
