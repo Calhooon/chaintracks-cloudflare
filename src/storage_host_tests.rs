@@ -905,6 +905,46 @@ fn the_count_guard_reads_a_statement_split_over_lines() {
     assert!(refused_header_statement("planted.rs", &without_test_modules(&after)).is_some());
 }
 
+/// The guard refuses every form of a row-id write or a removal: a row id
+/// in any column of an insert into the headers table, through each of its
+/// names (`header_id`, `rowid`, `_rowid_`, `oid`), after `SET` and in a
+/// `SET (...)` list; an `INSERT ... SELECT` into the table; a statement with
+/// SQL comments in it; and a `DELETE FROM` followed by anything but a named
+/// table other than the headers table (a statement assembled from parts).
+/// To red: let any one of these through.
+#[test]
+fn the_count_guard_refuses_every_form_of_a_row_id_write_or_a_removal() {
+    let planted = [
+        "const X: &str = \"INSERT INTO headers (hash, header_id) VALUES (?1, ?2)\";",
+        "const X: &str = \"INSERT INTO headers (rowid, hash) VALUES (?1, ?2)\";",
+        "const X: &str = \"INSERT INTO headers (hash, _rowid_) VALUES (?1, ?2)\";",
+        "const X: &str = \"INSERT INTO headers (hash, oid) VALUES (?1, ?2)\";",
+        "const X: &str = \"UPDATE headers SET rowid = ?1\";",
+        "const X: &str = \"UPDATE headers SET _rowid_ = ?1\";",
+        "const X: &str = \"UPDATE headers SET hash = ?1, oid = ?2\";",
+        "const X: &str = \"UPDATE headers SET (header_id, hash) = (?1, ?2)\";",
+        "const X: &str = \"UPDATE headers SET (hash, rowid) = (?1, ?2)\";",
+        "const X: &str = \"INSERT INTO headers SELECT * FROM headers_old\";",
+        "const X: &str = \"INSERT INTO headers (hash) SELECT hash FROM headers_old\";",
+        "const X: &str = \"DELETE /* prune */ FROM headers WHERE height < ?1\";",
+        "const X: &str = \"DELETE -- prune\n FROM headers WHERE height < ?1\";",
+        "const X: &str = concat!(\"DELETE FROM \", \"headers\");",
+        "let q = [\"DELETE FROM\", \"headers\"].join(\" \");",
+    ];
+    let passed: Vec<&str> = planted
+        .into_iter()
+        .filter(|p| refused_header_statement("planted.rs", p).is_none())
+        .collect();
+    assert!(passed.is_empty(), "not refused: {passed:#?}");
+    for kept in [
+        "const X: &str = \"DELETE FROM chain_events WHERE id < ?1\";",
+        "const X: &str = \"INSERT INTO headers (previous_hash, height) VALUES (?1, ?2)\";",
+        "const X: &str = \"UPDATE headers SET is_active = 0 WHERE height > ?1\";",
+    ] {
+        assert_eq!(refused_header_statement("planted.rs", kept), None, "{kept}");
+    }
+}
+
 /// The Worker's sources: every `*.rs` under `src/` but the modules `lib.rs`
 /// declares under `#[cfg(test)]`, each without its `#[cfg(test)]` modules.
 fn worker_sources() -> Vec<(String, String)> {
@@ -993,34 +1033,122 @@ fn flat_sql(text: &str) -> String {
         .collect()
 }
 
+/// Each list of names in `flat` after `head` (an insert's columns, a
+/// `SET (...)`'s targets), to its closing bracket, and the text after it.
+fn names_after<'a>(flat: &'a str, head: &str) -> Vec<(&'a str, &'a str)> {
+    flat.match_indices(head)
+        .map(|(at, _)| {
+            let list = &flat[at + head.len()..];
+            let close = list.find(')').unwrap_or(list.len());
+            (&list[..close], &list[close..])
+        })
+        .collect()
+}
+
+/// `text` without its SQL comments: `--` to the line's end, `/* ... */`.
+fn without_sql_comments(text: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    loop {
+        let line = rest.find("--");
+        let block = rest.find("/*");
+        let (at, end) = match (line, block) {
+            (Some(l), Some(b)) if b < l => (b, rest[b..].find("*/").map(|e| b + e + 2)),
+            (Some(l), _) => (l, rest[l..].find('\n').map(|e| l + e)),
+            (None, Some(b)) => (b, rest[b..].find("*/").map(|e| b + e + 2)),
+            (None, None) => break,
+        };
+        kept.push_str(&rest[..at]);
+        match end {
+            Some(end) => rest = &rest[end..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// The names of a header row's id: the table's `INTEGER PRIMARY KEY` and
+/// SQLite's three names for the row id.
+const ROW_ID_NAMES: [&str; 4] = ["HEADER_ID", "ROWID", "_ROWID_", "OID"];
+
 /// The first form in `text` of a statement that removes a header row,
 /// replaces one, or writes a row id; the classifier list in `sync.rs`
-/// (`Fenced::writes_headers`) is passed by its whole text.
+/// (`Fenced::writes_headers`) is passed by its whole text. The text is read
+/// as written and again without its SQL comments.
 fn refused_header_statement(name: &str, text: &str) -> Option<&'static str> {
-    let mut flat = flat_sql(text);
-    if name == "sync.rs" {
-        flat = flat.replacen(
-            "INSERTORIGNOREINTOHEADERS,INSERTINTOHEADERS,UPDATEHEADERS,DELETEFROMHEADERS,",
-            "",
-            1,
-        );
-    }
-    [
-        "DELETEFROMHEADERS",
-        "DELETEFROMMAIN.HEADERS",
-        "DELETEFROM{",
+    [flat_sql(text), flat_sql(&without_sql_comments(text))]
+        .into_iter()
+        .find_map(|mut flat| {
+            if name == "sync.rs" {
+                flat = flat.replacen(
+                    "INSERTORIGNOREINTOHEADERS,INSERTINTOHEADERS,UPDATEHEADERS,DELETEFROMHEADERS,",
+                    "",
+                    1,
+                );
+            }
+            refused_in_flat(&flat)
+        })
+}
+
+/// The first refused form in a flattened text (`flat_sql`).
+fn refused_in_flat(flat: &str) -> Option<&'static str> {
+    if let Some(refused) = [
         "REPLACEINTOHEADERS",
         "REPLACEINTO{",
         "ORREPLACEHEADERS",
         "INTOHEADERSVALUES",
-        "INTOHEADERS(HEADER_ID",
+        "INTOHEADERSSELECT",
+        "INTOMAIN.HEADERSVALUES",
+        "INTOMAIN.HEADERSSELECT",
         "SETHEADER_ID",
         ",HEADER_ID=",
+        "SETROWID=",
+        ",ROWID=",
+        "SET_ROWID_=",
+        ",_ROWID_=",
+        "SETOID=",
+        ",OID=",
         "DROPTABLEHEADERS",
         "DROPTABLEIFEXISTSHEADERS",
     ]
     .into_iter()
     .find(|refused| flat.contains(refused))
+    {
+        return Some(refused);
+    }
+    for head in ["INTOHEADERS(", "INTOMAIN.HEADERS("] {
+        for (columns, after) in names_after(flat, head) {
+            if columns.split(',').any(|c| ROW_ID_NAMES.contains(&c)) {
+                return Some("a row id in an insert's columns");
+            }
+            if after.starts_with(")SELECT") {
+                return Some("INSERT ... SELECT into the headers table");
+            }
+        }
+    }
+    for (targets, _) in names_after(flat, "SET(") {
+        if targets.split(',').any(|c| ROW_ID_NAMES.contains(&c)) {
+            return Some("a row id in a SET list");
+        }
+    }
+    // A removal names its table, and never the headers table.
+    for (at, _) in flat.match_indices("DELETEFROM") {
+        let rest = &flat[at + "DELETEFROM".len()..];
+        let rest = rest.strip_prefix("MAIN.").unwrap_or(rest);
+        let named = rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+        let headers = rest.starts_with("HEADERS") && !rest["HEADERS".len()..].starts_with('_');
+        if !named || headers {
+            return Some("a DELETE FROM not naming a table other than headers");
+        }
+    }
+    None
 }
 
 // ─── `/getInfo` carries the reference's members ─────────────────────────────
