@@ -1421,6 +1421,40 @@ mod tests {
         );
     }
 
+    /// `/getInfo`'s `liveIngestors` names the couriers the scheduled pass
+    /// asks (`sync::courier_ladder`, the ladder of `CourierLadder::for_chain`
+    /// whatever URLs are configured), in the same order, on each chain. To
+    /// red: name a courier the ladder lacks, or drop one it holds.
+    #[test]
+    fn live_ingestors_are_the_couriers_the_scheduled_pass_asks() {
+        use crate::couriers::CourierLadder;
+        use crate::types::Chain;
+        for chain in [Chain::Main, Chain::Test] {
+            for urls in [None, Some("https://courier.example".to_string())] {
+                let ladder = CourierLadder::for_chain(
+                    &chain,
+                    crate::woc::WocClient::new(&chain, None),
+                    urls.clone(),
+                    urls.clone(),
+                    0,
+                );
+                let asked: Vec<String> = ladder
+                    .summary()
+                    .split(" · ")
+                    .map(|rung| rung.split(' ').next().unwrap().to_string())
+                    .collect();
+                let var = |key: &str| match key {
+                    "ARCADE_URL" | "BITAILS_URL" => urls.clone(),
+                    _ => None,
+                };
+                assert_eq!(super::info_ingestors(&chain, var, false).1, asked);
+                let mut pushed = asked.clone();
+                pushed.push("tip-stream".to_string());
+                assert_eq!(super::info_ingestors(&chain, var, true).1, pushed);
+            }
+        }
+    }
+
     /// `/getHeaders` reads `height` and `count` as the reference service
     /// does (ts-stack `ChaintracksService.ts`, `parseUnsignedQuery`): a
     /// count over the cap, a count of 0 or none, a height missing or out of
