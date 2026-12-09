@@ -51,7 +51,7 @@ stream or an object per reader.
 | `/currentHeight`, `/findChainTipHashHex`, `/findChainTipHeaderHex`, `/v2/tip` | 2 statements (3 while re-validation is below the tip) | a request to another service |
 | `/getPresentHeight` | 3 statements; no outbound call | a request to another service |
 | `/findHeaderHexForHeight`, `/v2/header/height/<h>`, `/isValidRootForHeight`, `/findHeaderHexForBlockHash`, `/v2/header/hash/<hash>` | 2 statements of one row each | more than one row read for one header |
-| the same, for a height at most `GRACE_BLOCKS` (6) above the tip | courier reads for at most those 6 heights; the write handed off after the answer, inside `HAND_OVER_BUDGET_MS` (20 s) | a read-through for a height further from the tip |
+| the same, for a height at most `GRACE_BLOCKS` (6) above the tip | for one request: courier reads for the heights from the tip to the one asked, at most `GRACE_BLOCKS` (6); the write handed off after the answer, inside `HAND_OVER_BUDGET_MS` (20 s) | a read-through for a height further from the tip |
 | `/getHeaders`, `/v2/headers` | 2 statements, at most 10,000 rows ([RANGES.md](RANGES.md)) | a range above the cap |
 | `/events` | one page of at most `PAGE_SIZE` (100) events | a page with a hole ([CHAIN-EVENTS.md](CHAIN-EVENTS.md)) |
 | `/headers/*` | one R2 read; no D1 statement | a D1 read |
@@ -68,9 +68,7 @@ under feed 2 one statement a wake, 4 a minute; under feed 1 two a wake, 8 a
 minute. Under feed 2 a stream spends at most `STREAM_QUERY_BOUND` (900)
 statements, its opening included, then writes `retry: 1000` and ends, and
 the reader reconnects with its cursor (a caught-up stream lasts about 3 hours
-45 minutes). Under feed 1 a stream ends when its reader leaves or a read
-fails. Each held stream is one request of its own; the service keeps no
-count of them and sets no number of its own: N held streams cost 4N
-statements a minute under feed 2. The consumers' road is the page read
-(`/events?since=`), about one read a block; a held stream must never become
-a stream per process with nobody counting them.
+45 minutes). Each held stream is bounded by its own reads: one statement a
+wake under feed 2, at most `STREAM_QUERY_BOUND` (900) before it ends. The
+consumers' road is the page read (`/events?since=`), about one read a block;
+a held stream must never become a stream per process.

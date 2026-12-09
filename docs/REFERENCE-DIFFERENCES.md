@@ -31,7 +31,7 @@ new row, named in the changelog.
 | `/findHeaderHexForBlockHash`, what it finds | a header of the live store only | the active header with that hash, at any height | every height is served from the one store |
 | `/findHeaderHexForHeight` just above the tip | what the store holds | up to 6 heights above the served tip, the header fetched from the couriers and checked by the node's rules before it is served | a proof of a block mined in the last minute is answered |
 | `/getPresentHeight` | from the toolbox's services | the larger of the served tip and the highest tip the couriers answered on the last tick; no outbound call | a reader's request never becomes a request to another service |
-| request limits | a rate limit per minute (429) and a cap on concurrent requests | none in the service; the platform's | each request is bounded in statements ([BUDGET.md](BUDGET.md)) |
+| request limits | a rate limit per minute (429) and a cap on concurrent requests | each request bounded in statements and rows ([BUDGET.md](BUDGET.md)) | a request's cost is its own reads |
 
 ## Members and routes that are this service's own
 
