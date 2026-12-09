@@ -27,9 +27,7 @@ new row, named in the changelog.
 | `/getHeaders`, the cap | 10,000 by default, set by the operator up to 100,000 | 10,000, fixed | one bound for every deploy |
 | `/getHeaders`, the body | the store's headers from `height` | a linked run: it ends before the first height the active chain lacks or whose header does not name the one below it ([RANGES.md](RANGES.md)) | a batch the reference's client accepts (it refuses an unlinked one) |
 | `/findChainTipHashHex` on an empty store | `""` | 404 `ERR_NOT_FOUND` | the reference's client reads both as an error |
-| `/findHeaderHexForHeight` for a height the store does not serve | 200 with no `value` | 404 `ERR_NOT_FOUND` | the reference's client reads a 404 as no header, the same meaning |
-| `/findHeaderHexForHeight`, `/findHeaderHexForBlockHash`: a missing or malformed parameter | 400 `ERR_INVALID_PARAMETER` | 500 | a reader fails closed on either; of the reference's parameter readers this service takes `/getHeaders`'s |
-| `/findHeaderHexForBlockHash`, the hash | 64 hexadecimal characters in either case, read in lower case | read as given; the store holds lower case | the reference's client sends lower case |
+| `/findHeaderHexForHeight`, `/findHeaderHexForBlockHash` for a header the store does not serve | 200 with no `value` | 404 `ERR_NOT_FOUND` | the reference's client reads a 404 as no header, the same meaning |
 | `/findHeaderHexForBlockHash`, what it finds | a header of the live store only | the active header with that hash, at any height | every height is served from the one store |
 | `/findHeaderHexForHeight` just above the tip | what the store holds | up to 6 heights above the served tip, the header fetched from the couriers and checked by the node's rules before it is served | a proof of a block mined in the last minute is answered |
 | `/getPresentHeight` | from the toolbox's services | the larger of the served tip and the highest tip the couriers answered on the last tick; no outbound call | a reader's request never becomes a request to another service |

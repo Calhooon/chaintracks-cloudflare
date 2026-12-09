@@ -346,11 +346,9 @@ async fn find_header_hex_for_height(
     chain: &Chain,
     url: &url::Url,
 ) -> Result<Response> {
-    let height: u32 = url
-        .query_pairs()
-        .find(|(k, _)| k == "height")
-        .and_then(|(_, v)| v.parse().ok())
-        .ok_or_else(|| Error::RustError("Missing ?height= parameter".into()))?;
+    let Some(height) = reference_height(url) else {
+        return invalid_parameter();
+    };
 
     let edge = crate::edge::Edge::of(env);
     let key = crate::edge::Key::HeightV1(height).url(&origin(url));
@@ -512,11 +510,9 @@ async fn find_header_hex_for_block_hash(
     env: &Env,
     url: &url::Url,
 ) -> Result<Response> {
-    let hash = url
-        .query_pairs()
-        .find(|(k, _)| k == "hash")
-        .map(|(_, v)| v.to_string())
-        .ok_or_else(|| Error::RustError("Missing ?hash= parameter".into()))?;
+    let Some(hash) = reference_hash(url) else {
+        return invalid_parameter();
+    };
 
     let edge = crate::edge::Edge::of(env);
     let key = crate::edge::Key::HashV1(hash.clone()).url(&origin(url));
@@ -541,31 +537,55 @@ const MAX_HEIGHT: u32 = 0x7fff_ffff;
 /// The most headers one range answers (`/getHeaders`, the v2 path).
 const RANGE_CAP: u32 = 10_000;
 
+/// A query parameter given once (the reference refuses a parameter given
+/// twice: its reader gets a list, not a string).
+fn reference_once<'a>(url: &'a url::Url, name: &str) -> Option<std::borrow::Cow<'a, str>> {
+    let mut values = url.query_pairs().filter(|(k, _)| k == name).map(|(_, v)| v);
+    let value = values.next()?;
+    values.next().is_none().then_some(value)
+}
+
+/// A number as the reference service reads one (ts-stack
+/// `ChaintracksService.ts`, `parseUnsignedQuery`): decimal, no sign, no
+/// leading zero, at most `max`.
+fn reference_number(text: &str, max: u32) -> Option<u32> {
+    let decimal = text == "0"
+        || (!text.is_empty()
+            && text.len() <= 10
+            && !text.starts_with('0')
+            && text.bytes().all(|b| b.is_ascii_digit()));
+    decimal
+        .then(|| text.parse::<u64>().ok())
+        .flatten()
+        .filter(|n| *n <= u64::from(max))
+        .map(|n| n as u32)
+}
+
+/// `/findHeaderHexForHeight`'s `height`, read as the reference service
+/// reads it: given once, 0 through `MAX_HEIGHT`. `None` is the reference's
+/// 400.
+pub(crate) fn reference_height(url: &url::Url) -> Option<u32> {
+    reference_number(&reference_once(url, "height")?, MAX_HEIGHT)
+}
+
+/// `/findHeaderHexForBlockHash`'s `hash`, read as the reference service
+/// reads it (`parseHashQuery`): given once, 64 hexadecimal characters in
+/// either case, answered in lower case (the store's case and the edge key's).
+/// `None` is the reference's 400.
+pub(crate) fn reference_hash(url: &url::Url) -> Option<String> {
+    let hash = reference_once(url, "hash")?;
+    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+}
+
 /// `/getHeaders`'s `height` and `count`, read as the reference service reads
 /// them (ts-stack `ChaintracksService.ts`, `parseUnsignedQuery`): each given
 /// once, in decimal with no sign and no leading zero; `height` 0 through
 /// `MAX_HEIGHT`, `count` 1 through `RANGE_CAP`, the last height asked within
 /// `MAX_HEIGHT`. `None` is the reference's 400.
 pub(crate) fn reference_range(url: &url::Url) -> Option<(u32, u32)> {
-    let once = |name: &str| {
-        let mut values = url.query_pairs().filter(|(k, _)| k == name).map(|(_, v)| v);
-        let value = values.next()?;
-        values.next().is_none().then_some(value)
-    };
-    let number = |text: &str, max: u32| {
-        let decimal = text == "0"
-            || (!text.is_empty()
-                && text.len() <= 10
-                && !text.starts_with('0')
-                && text.bytes().all(|b| b.is_ascii_digit()));
-        decimal
-            .then(|| text.parse::<u64>().ok())
-            .flatten()
-            .filter(|n| *n <= u64::from(max))
-            .map(|n| n as u32)
-    };
-    let height = number(&once("height")?, MAX_HEIGHT)?;
-    let count = number(&once("count")?, RANGE_CAP).filter(|c| *c >= 1)?;
+    let height = reference_height(url)?;
+    let count = reference_number(&reference_once(url, "count")?, RANGE_CAP).filter(|c| *c >= 1)?;
     (u64::from(height) + u64::from(count) - 1 <= u64::from(MAX_HEIGHT)).then_some((height, count))
 }
 
@@ -1495,6 +1515,65 @@ mod tests {
         assert_eq!(
             read("?height=2147473648&count=10000"),
             Some((2_147_473_648, 10_000))
+        );
+    }
+
+    /// `/findHeaderHexForHeight` and `/findHeaderHexForBlockHash` read
+    /// their parameter as the reference service does (ts-stack
+    /// `ChaintracksService.ts`, `parseUnsignedQuery` and `parseHashQuery`):
+    /// a height given once in plain decimal, 0 through 2147483647; a hash
+    /// of 64 hexadecimal characters in either case, read in lower case.
+    /// Anything else is refused (its 400). To red: take a sign, a leading
+    /// zero or a height above the highest, or read a hash as given.
+    #[test]
+    fn the_header_routes_read_their_parameter_as_the_reference_does() {
+        let at = |query: &str| {
+            url::Url::parse(&format!("https://worker.test/findHeader{query}")).unwrap()
+        };
+        for refused in [
+            "",
+            "?height=",
+            "?height=x",
+            "?height=-1",
+            "?height=+5",
+            "?height=007",
+            "?height=1.5",
+            "?height=2147483648",
+            "?height=4294967295",
+            "?height=99999999999",
+            "?height=1&height=2",
+        ] {
+            assert_eq!(super::reference_height(&at(refused)), None, "{refused}");
+        }
+        assert_eq!(super::reference_height(&at("?height=0")), Some(0));
+        assert_eq!(
+            super::reference_height(&at("?height=950000")),
+            Some(950_000)
+        );
+        assert_eq!(
+            super::reference_height(&at("?height=2147483647")),
+            Some(2_147_483_647)
+        );
+
+        let block_hash = "00000000000000000a0b0c0d0e0f00112233445566778899aabbccddeeff0011";
+        for refused in [
+            String::new(),
+            "?hash=".to_string(),
+            format!("?hash={}", &block_hash[1..]),
+            format!("?hash={block_hash}0"),
+            format!("?hash={}g", &block_hash[1..]),
+            format!("?hash=0x{}", &block_hash[2..]),
+            format!("?hash={block_hash}&hash={block_hash}"),
+        ] {
+            assert_eq!(super::reference_hash(&at(&refused)), None, "{refused}");
+        }
+        assert_eq!(
+            super::reference_hash(&at(&format!("?hash={block_hash}"))),
+            Some(block_hash.to_string())
+        );
+        assert_eq!(
+            super::reference_hash(&at(&format!("?hash={}", block_hash.to_uppercase()))),
+            Some(block_hash.to_string())
         );
     }
 
