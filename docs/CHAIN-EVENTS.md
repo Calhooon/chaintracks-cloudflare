@@ -304,6 +304,11 @@ matches; the height above the match is its fork height, and it re-asks its
 proofs from there, then resumes from `floor`. It never resumes from a cursor
 below the floor, and never reads the 410 as an empty page.
 
+[D] **The range routes.** A consumer that keeps its own copy of the chain
+takes it, and re-reads it after a 410, through the range routes; what they
+answer (a linked run from the start, the 10,000 cap, a count past the tip, a
+start above it) is [RANGES.md](RANGES.md).
+
 [D] **The outbox** under feed 2 reads the head, the floor and every target's
 cursor in one query a tick; a target at the head costs nothing more. A target
 with no stored cursor starts at the floor; a stored cursor ahead of the

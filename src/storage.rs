@@ -129,8 +129,16 @@ pub(crate) fn sql_active_headers_between() -> String {
 // the literal main `d2317f2` ran, so the worker path and the host harness can
 // never drift apart on the text they execute.
 
-/// The header count (`/getInfo`).
-pub(crate) const SQL_COUNT_HEADERS: &str = "SELECT COUNT(*) as cnt FROM headers";
+/// `/getInfo`'s `headerCount`: the span of the row ids, the highest
+/// `header_id` less the lowest plus one (0 for an empty store), two seeks of
+/// one row each. It equals the number of header rows while no row is
+/// removed: SQLite gives a new row the highest id plus one, and no statement
+/// of the service deletes a header row or writes a row id, held by
+/// `storage_host_tests::no_statement_of_the_service_deletes_a_header_row_or_writes_its_row_id`
+/// over every source file under `src/` the Worker compiles and every
+/// migration. A row removed
+/// from inside the range of ids leaves a hole the ids keep.
+pub(crate) const SQL_COUNT_HEADERS: &str = "SELECT COALESCE((SELECT MAX(header_id) FROM headers) - (SELECT MIN(header_id) FROM headers) + 1, 0) AS cnt";
 
 /// The sync freshness row (`/getInfo`).
 pub(crate) const SQL_SYNC_FRESHNESS: &str =
@@ -512,6 +520,10 @@ pub async fn get_info(db: &impl HeaderDb, chain: &Chain) -> worker::Result<Chain
         header_count,
         is_syncing: false,
         storage_type: "d1".to_string(),
+        storage: "d1".to_string(),
+        bulk_ingestors: Vec::new(),
+        live_ingestors: Vec::new(),
+        packages: crate::health::packages(),
         last_synced_at: sync.as_ref().and_then(|r| r.updated_at.clone()),
         last_pass_at,
         link_state,
@@ -2072,8 +2084,15 @@ pub async fn served_ceiling_and_tip(db: &impl HeaderDb) -> worker::Result<(Ceili
     Ok((ceiling, row.tip_height.map(|h| h as u32)))
 }
 
-/// `count` headers from `start` as hex, clipped to `ceiling` (the routes,
-/// the ceiling read with the tip by [`served_ceiling_and_tip`]).
+/// `count` headers from `start` as hex, clipped to `ceiling` (the range
+/// routes, the ceiling read with the tip by [`served_ceiling_and_tip`]).
+///
+/// The answer is a linked run: the header served at each height from
+/// `start` (the active row, the newest where two are active, as the
+/// height routes serve it), each the parent of the next. It ends before
+/// the first height the active chain does not hold, or whose served header
+/// does not name the one below it, so a range never carries a hole and
+/// its length says how far the run went (docs/RANGES.md).
 pub async fn headers_hex_under(
     db: &impl HeaderDb,
     ceiling: Ceiling,
@@ -2088,7 +2107,36 @@ pub async fn headers_hex_under(
     if count == 0 {
         return Ok(String::new());
     }
-    get_headers_hex(db, start, count).await
+    let mut rows: Vec<HeaderRow> = Query::new(sql_active_headers_from_to())
+        .bind(start)
+        .bind(start.saturating_add(count))
+        .all(db)
+        .await?;
+    // By height, then the newest row first: the row the height routes serve.
+    rows.sort_by(|a, b| {
+        let key = |r: &HeaderRow| (r.height.unwrap_or(0.0), -r.header_id.unwrap_or(0.0));
+        key(a)
+            .partial_cmp(&key(b))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let mut hex_str = String::with_capacity(rows.len() * 160);
+    let mut below: Option<BlockHeader> = None;
+    for row in rows {
+        let header = row.into_block_header();
+        let next = below.as_ref().map_or(start, |b| b.height.saturating_add(1));
+        if below.as_ref().is_some_and(|b| header.height == b.height) {
+            continue; // an older row at a height already served
+        }
+        let linked = below
+            .as_ref()
+            .is_none_or(|b| header.previous_hash.eq_ignore_ascii_case(&b.hash));
+        if header.height != next || !linked {
+            break;
+        }
+        hex_str.push_str(&hex::encode(header.to_bytes()));
+        below = Some(header);
+    }
+    Ok(hex_str)
 }
 
 /// The served tip: the chain tip once the store is re-validated, before that
@@ -2494,6 +2542,22 @@ mod tests {
                 c.contains("COVERING INDEX idx_headers_active_height"),
                 "{c}"
             );
+        }
+
+        /// `/getInfo`'s `headerCount` reads two rows: the lowest and the
+        /// highest `header_id`, each a seek of the table's own key, never a
+        /// walk of the table or of an index.
+        #[test]
+        fn the_header_count_seeks_the_lowest_and_highest_row_id() {
+            let db = migrated_db();
+            let p = plan(&db, SQL_COUNT_HEADERS, &[]);
+            assert!(!p.contains("SCAN headers"), "{p}");
+            assert_eq!(p.matches("SEARCH headers").count(), 2, "{p}");
+            let cnt: i64 = db.query_row(SQL_COUNT_HEADERS, [], |r| r.get(0)).unwrap();
+            let all: i64 = db
+                .query_row("SELECT COUNT(*) FROM headers", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!((cnt, all), (20_005, 20_005));
         }
 
         /// The RED side on the same fixture: without the composite index the

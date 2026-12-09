@@ -268,9 +268,13 @@ fn the_header_reads_are_the_literals_main_ran() {
     assert_eq!(sql_active_headers_from_to(), MAIN_ACTIVE_HEADERS_FROM_TO);
     assert_eq!(sql_active_headers_between(), MAIN_ACTIVE_HEADERS_BETWEEN);
     assert_eq!(SQL_COUNT_ACTIVE_ABOVE, MAIN_COUNT_ACTIVE_ABOVE);
-    assert_eq!(SQL_COUNT_HEADERS, MAIN_COUNT_HEADERS);
+    assert_eq!(SQL_COUNT_HEADERS, COUNT_HEADERS_ROW_ID_SPAN);
+    assert_ne!(SQL_COUNT_HEADERS, MAIN_COUNT_HEADERS);
     assert_eq!(SQL_SYNC_FRESHNESS, MAIN_SYNC_FRESHNESS);
 }
+
+/// 0.8.0: `/getInfo`'s count is the span of the row ids, two rows read.
+pub(crate) const COUNT_HEADERS_ROW_ID_SPAN: &str = "SELECT COALESCE((SELECT MAX(header_id) FROM headers) - (SELECT MIN(header_id) FROM headers) + 1, 0) AS cnt";
 
 /// The header writes: the insert, the tip moves, the reorg's deactivate and
 /// activate, the orphan relink, the work repair, the operator canonicalize.

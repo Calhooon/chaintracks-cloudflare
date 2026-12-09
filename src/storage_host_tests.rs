@@ -703,3 +703,714 @@ async fn a_missing_announce_column_or_table_is_named_on_get_info_and_the_announc
         "absent when healthy"
     );
 }
+
+// ─── `/getInfo`'s `headerCount`: two rows read, the table's own count ──────
+
+/// `headerCount` as `/getInfo` answers it, against `COUNT(*)` of the table.
+async fn count_is_the_table_count(db: &SqliteDb, state: &str) -> u64 {
+    let info = get_info(db, &Chain::Main).await.unwrap();
+    let all: i64 = db
+        .conn()
+        .query_row("SELECT COUNT(*) FROM headers", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(info.header_count, all as u64, "{state}");
+    info.header_count
+}
+
+/// A row the bulk writer's statement lands as given (`SQL_INSERT_HEADER`),
+/// active or not, with no check: the states no path refuses at the table.
+fn land(db: &SqliteDb, h: &BlockHeader, active: bool) {
+    db.conn()
+        .execute(
+            crate::storage::SQL_INSERT_HEADER,
+            rusqlite::params![
+                None::<i64>,
+                h.previous_hash,
+                h.height,
+                active,
+                false,
+                h.hash,
+                calculate_work(h.bits),
+                h.version,
+                h.merkle_root,
+                h.time,
+                h.bits,
+                h.nonce
+            ],
+        )
+        .unwrap();
+}
+
+/// `headerCount` equals the table's count in every state the service's
+/// writes leave: an empty store; a store whose lowest row is a checkpoint
+/// (nothing below it); a fork stored inactive; a reorg that moves the tip
+/// to it; a header offered twice (the second insert ignored); a batch that
+/// carries rows already stored; two active rows at one height and the sweep
+/// that clears one; an active row above a hole in the active heights; a
+/// batch rolled back by a failing statement. To red: count `MAX(header_id)`
+/// alone (the store's lowest row id is not 1 once a store starts past one),
+/// or count from one SELECT that names both MIN and MAX (a walk of the table).
+#[tokio::test]
+async fn the_header_count_equals_the_table_count_in_every_state_the_writes_leave() {
+    let db = SqliteDb::migrated();
+    assert_eq!(count_is_the_table_count(&db, "an empty store").await, 0);
+
+    // The floor: the store starts at a checkpoint, nothing below it.
+    let (_x, y, a) = chain_to_a(&db).await;
+    assert_eq!(count_is_the_table_count(&db, "x, y, a").await, 3);
+
+    // A fork stored inactive, then the reorg onto it.
+    let a2 = header(H, "a prime", &y.hash);
+    insert_header(&db, regtest(), &a2).await.unwrap();
+    assert_eq!(count_is_the_table_count(&db, "a fork").await, 4);
+    let b2 = header(H + 1, "b prime", &a2.hash);
+    let r = insert_header(&db, regtest(), &b2).await.unwrap();
+    assert_eq!(r.reorg_depth, 1, "{r:?}");
+    assert_eq!(count_is_the_table_count(&db, "the reorg").await, 5);
+
+    // A header offered again writes no row and spends no row id.
+    let again = insert_header(&db, regtest(), &a).await.unwrap();
+    assert!(again.dupe, "{again:?}");
+    let c2 = header(H + 2, "c prime", &b2.hash);
+    insert_header(&db, regtest(), &c2).await.unwrap();
+    assert_eq!(
+        count_is_the_table_count(&db, "a header offered twice").await,
+        6
+    );
+
+    // A batch that carries rows already stored, and new ones above them.
+    let d2 = header(H + 3, "d prime", &c2.hash);
+    let e2 = header(H + 4, "e prime", &d2.hash);
+    let batch = [b2.clone(), c2.clone(), d2.clone(), e2.clone()];
+    crate::storage::insert_headers_batch(&db, regtest(), &batch)
+        .await
+        .unwrap();
+    assert_eq!(
+        count_is_the_table_count(&db, "a batch over stored rows").await,
+        8
+    );
+
+    // Two active rows at one height, then the sweep that leaves one.
+    let twin = header(H + 3, "a twin of d prime", &c2.hash);
+    land(&db, &twin, true);
+    assert_eq!(
+        count_is_the_table_count(&db, "two active at one height").await,
+        9
+    );
+    crate::storage::dedupe_active_heights(&db).await.unwrap();
+    assert_eq!(count_is_the_table_count(&db, "after the sweep").await, 9);
+
+    // An active row above a hole in the active heights.
+    let far = header(H + 40, "far above", &block_hash("a block not stored"));
+    land(&db, &far, true);
+    assert_eq!(
+        count_is_the_table_count(&db, "a hole in the active heights").await,
+        10
+    );
+
+    // A batch one of whose statements fails lands nothing and spends no id.
+    let lost = header(H + 41, "rolled back", &far.hash);
+    let failing = db
+        .batch(vec![
+            Query::new(crate::storage::SQL_INSERT_HEADER)
+                .bind(None::<i64>)
+                .bind(lost.previous_hash.as_str())
+                .bind(lost.height)
+                .bind(false)
+                .bind(false)
+                .bind(lost.hash.as_str())
+                .bind(calculate_work(lost.bits))
+                .bind(lost.version)
+                .bind(lost.merkle_root.as_str())
+                .bind(lost.time)
+                .bind(lost.bits)
+                .bind(lost.nonce),
+            Query::new("INSERT INTO headers (hash) VALUES ('a row the schema refuses')"),
+        ])
+        .await;
+    assert!(failing.is_err(), "{failing:?}");
+    let after = header(H + 41, "after the rollback", &far.hash);
+    land(&db, &after, false);
+    assert_eq!(
+        count_is_the_table_count(&db, "after a rolled-back batch").await,
+        11
+    );
+}
+
+/// The count is the row ids' span, equal to the number of rows while no row
+/// is removed, so it holds while no statement of the service removes a
+/// header row, replaces one, or writes a row id. Every source file under
+/// `src/` is read (found by walking the folder: a module added later is read
+/// with no change here), but the test-only modules `lib.rs` declares under
+/// `#[cfg(test)]`, and every migration. Each file is read whole but its unit
+/// test modules, and flattened (`flat_sql`), so a statement split over
+/// lines, over a string continuation or over quotes is read as one. The writer classifier in
+/// `sync.rs` names the DELETE head as text, and is the one list passed.
+#[test]
+fn no_statement_of_the_service_deletes_a_header_row_or_writes_its_row_id() {
+    let sources = worker_sources();
+    for must in ["lib.rs", "storage.rs", "sync.rs", "routes.rs"] {
+        assert!(
+            sources.iter().any(|(name, _)| name == must),
+            "the walk of src/ did not find {must}"
+        );
+    }
+    let migrations = crate::host_harness::migrations();
+    assert!(migrations.len() >= 15);
+    for (name, text) in sources.into_iter().chain(migrations) {
+        if let Some(refused) = refused_header_statement(&name, &text) {
+            panic!("{name}: a statement that removes a header row or writes a row id ({refused})");
+        }
+    }
+}
+
+/// The guard's reader refuses each form a statement can take in a source:
+/// on one line, split over lines, over a Rust string continuation, over
+/// quotes, or with its table computed.
+#[test]
+fn the_count_guard_reads_a_statement_split_over_lines() {
+    for planted in [
+        "const X: &str = \"DELETE FROM headers WHERE height < ?1\";",
+        "const X: &str = \"DELETE FROM \\\n    headers WHERE height < ?1\";",
+        "const X: &str = \"DELETE\n FROM headers WHERE height < ?1\";",
+        "const X: &str = \"delete from \\\"headers\\\" where height < ?1\";",
+        "let q = format!(\"DELETE FROM {} WHERE height < ?1\", table);",
+        "const X: &str = \"INSERT OR REPLACE INTO headers (hash) VALUES (?1)\";",
+        "const X: &str = \"UPDATE OR REPLACE headers SET is_active = 1\";",
+        "const X: &str = \"INSERT INTO headers (header_id, hash) VALUES (?1, ?2)\";",
+        "const X: &str = \"UPDATE headers SET header_id = ?1\";",
+        "const X: &str = \"DROP TABLE headers\";",
+    ] {
+        assert!(
+            refused_header_statement("planted.rs", planted).is_some(),
+            "not refused: {planted}"
+        );
+    }
+    assert_eq!(
+        refused_header_statement(
+            "planted.rs",
+            "const X: &str = \"UPDATE headers SET is_active = 0 WHERE height > ?1\";"
+        ),
+        None
+    );
+    // A unit-test module is passed; the source after it is read.
+    let tests =
+        "fn a() {}\n#[cfg(test)]\nmod tests {\n    const T: &str = \"DELETE FROM headers\";\n}\n";
+    assert_eq!(
+        refused_header_statement("planted.rs", &without_test_modules(tests)),
+        None
+    );
+    let after =
+        format!("{tests}const X: &str = \"DELETE FROM \\\n    headers WHERE height < ?1\";\n");
+    assert!(refused_header_statement("planted.rs", &without_test_modules(&after)).is_some());
+}
+
+/// The guard refuses every form of a row-id write or a removal: a row id
+/// in any column of an insert into the headers table, through each of its
+/// names (`header_id`, `rowid`, `_rowid_`, `oid`), after `SET` and in a
+/// `SET (...)` list; an `INSERT ... SELECT` into the table; a statement with
+/// SQL comments in it; and a `DELETE FROM` followed by anything but a named
+/// table other than the headers table (a statement assembled from parts).
+/// To red: let any one of these through.
+#[test]
+fn the_count_guard_refuses_every_form_of_a_row_id_write_or_a_removal() {
+    let planted = [
+        "const X: &str = \"INSERT INTO headers (hash, header_id) VALUES (?1, ?2)\";",
+        "const X: &str = \"INSERT INTO headers (rowid, hash) VALUES (?1, ?2)\";",
+        "const X: &str = \"INSERT INTO headers (hash, _rowid_) VALUES (?1, ?2)\";",
+        "const X: &str = \"INSERT INTO headers (hash, oid) VALUES (?1, ?2)\";",
+        "const X: &str = \"UPDATE headers SET rowid = ?1\";",
+        "const X: &str = \"UPDATE headers SET _rowid_ = ?1\";",
+        "const X: &str = \"UPDATE headers SET hash = ?1, oid = ?2\";",
+        "const X: &str = \"UPDATE headers SET (header_id, hash) = (?1, ?2)\";",
+        "const X: &str = \"UPDATE headers SET (hash, rowid) = (?1, ?2)\";",
+        "const X: &str = \"INSERT INTO headers SELECT * FROM headers_old\";",
+        "const X: &str = \"INSERT INTO headers (hash) SELECT hash FROM headers_old\";",
+        "const X: &str = \"DELETE /* prune */ FROM headers WHERE height < ?1\";",
+        "const X: &str = \"DELETE -- prune\n FROM headers WHERE height < ?1\";",
+        "const X: &str = concat!(\"DELETE FROM \", \"headers\");",
+        "let q = [\"DELETE FROM\", \"headers\"].join(\" \");",
+    ];
+    let passed: Vec<&str> = planted
+        .into_iter()
+        .filter(|p| refused_header_statement("planted.rs", p).is_none())
+        .collect();
+    assert!(passed.is_empty(), "not refused: {passed:#?}");
+    for kept in [
+        "const X: &str = \"DELETE FROM chain_events WHERE id < ?1\";",
+        "const X: &str = \"INSERT INTO headers (previous_hash, height) VALUES (?1, ?2)\";",
+        "const X: &str = \"UPDATE headers SET is_active = 0 WHERE height > ?1\";",
+    ] {
+        assert_eq!(refused_header_statement("planted.rs", kept), None, "{kept}");
+    }
+}
+
+/// The Worker's sources: every `*.rs` under `src/` but the modules `lib.rs`
+/// declares under `#[cfg(test)]`, each without its `#[cfg(test)]` modules.
+fn worker_sources() -> Vec<(String, String)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let lib = std::fs::read_to_string(root.join("lib.rs")).unwrap();
+    let lines: Vec<&str> = lib.lines().map(str::trim).collect();
+    let test_only: Vec<String> = lines
+        .windows(2)
+        .filter(|w| w[0] == "#[cfg(test)]")
+        .filter_map(|w| w[1].strip_prefix("mod ")?.strip_suffix(';'))
+        .map(|m| m.to_string())
+        .collect();
+    assert!(test_only.iter().any(|m| m == "storage_host_tests"));
+    let mut found = Vec::new();
+    let mut dirs = vec![root.clone()];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let file = entry.unwrap().path();
+            if file.is_dir() {
+                dirs.push(file);
+                continue;
+            }
+            if file.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let relative = file.strip_prefix(&root).unwrap();
+            let module = relative
+                .components()
+                .next()
+                .unwrap()
+                .as_os_str()
+                .to_string_lossy()
+                .trim_end_matches(".rs")
+                .to_string();
+            if test_only.contains(&module) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).unwrap();
+            // The unit-test modules (`#[cfg(test)] mod .. {` to their closing
+            // brace at the line's start) are not the Worker's; all else is.
+            let text = without_test_modules(&text);
+            found.push((relative.to_string_lossy().into_owned(), text.to_string()));
+        }
+    }
+    found.sort();
+    found
+}
+
+/// `text` without its inline `#[cfg(test)]` modules, each from its
+/// attribute to the first closing brace at a line's start after it (the
+/// form `cargo fmt` gives a module at a file's top level).
+fn without_test_modules(text: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("\n#[cfg(test)]\nmod ") {
+        let module = &rest[at..];
+        // The end of the `mod` line.
+        let line = "\n#[cfg(test)]\n".len();
+        let Some(head) = module[line..].find('\n').map(|n| line + n) else {
+            break;
+        };
+        if !module[..head].ends_with('{') {
+            kept.push_str(&rest[..at + head]);
+            rest = &rest[at + head..];
+            continue;
+        }
+        kept.push_str(&rest[..at]);
+        match module.find("\n}\n") {
+            Some(close) => rest = &module[close + 2..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// A source flattened for the guard: upper case, without whitespace, string
+/// continuations, quotes or brackets, so a statement reads as one run.
+fn flat_sql(text: &str) -> String {
+    text.to_ascii_uppercase()
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '\\' | '"' | '`' | '[' | ']'))
+        .collect()
+}
+
+/// Each list of names in `flat` after `head` (an insert's columns, a
+/// `SET (...)`'s targets), to its closing bracket, and the text after it.
+fn names_after<'a>(flat: &'a str, head: &str) -> Vec<(&'a str, &'a str)> {
+    flat.match_indices(head)
+        .map(|(at, _)| {
+            let list = &flat[at + head.len()..];
+            let close = list.find(')').unwrap_or(list.len());
+            (&list[..close], &list[close..])
+        })
+        .collect()
+}
+
+/// `text` without its SQL comments: `--` to the line's end, `/* ... */`.
+fn without_sql_comments(text: &str) -> String {
+    let mut kept = String::new();
+    let mut rest = text;
+    loop {
+        let line = rest.find("--");
+        let block = rest.find("/*");
+        let (at, end) = match (line, block) {
+            (Some(l), Some(b)) if b < l => (b, rest[b..].find("*/").map(|e| b + e + 2)),
+            (Some(l), _) => (l, rest[l..].find('\n').map(|e| l + e)),
+            (None, Some(b)) => (b, rest[b..].find("*/").map(|e| b + e + 2)),
+            (None, None) => break,
+        };
+        kept.push_str(&rest[..at]);
+        match end {
+            Some(end) => rest = &rest[end..],
+            None => {
+                rest = "";
+                break;
+            }
+        }
+    }
+    kept.push_str(rest);
+    kept
+}
+
+/// The names of a header row's id: the table's `INTEGER PRIMARY KEY` and
+/// SQLite's three names for the row id.
+const ROW_ID_NAMES: [&str; 4] = ["HEADER_ID", "ROWID", "_ROWID_", "OID"];
+
+/// The first form in `text` of a statement that removes a header row,
+/// replaces one, or writes a row id; the classifier list in `sync.rs`
+/// (`Fenced::writes_headers`) is passed by its whole text. The text is read
+/// as written and again without its SQL comments.
+fn refused_header_statement(name: &str, text: &str) -> Option<&'static str> {
+    [flat_sql(text), flat_sql(&without_sql_comments(text))]
+        .into_iter()
+        .find_map(|mut flat| {
+            if name == "sync.rs" {
+                flat = flat.replacen(
+                    "INSERTORIGNOREINTOHEADERS,INSERTINTOHEADERS,UPDATEHEADERS,DELETEFROMHEADERS,",
+                    "",
+                    1,
+                );
+            }
+            refused_in_flat(&flat)
+        })
+}
+
+/// The first refused form in a flattened text (`flat_sql`).
+fn refused_in_flat(flat: &str) -> Option<&'static str> {
+    if let Some(refused) = [
+        "REPLACEINTOHEADERS",
+        "REPLACEINTO{",
+        "ORREPLACEHEADERS",
+        "INTOHEADERSVALUES",
+        "INTOHEADERSSELECT",
+        "INTOMAIN.HEADERSVALUES",
+        "INTOMAIN.HEADERSSELECT",
+        "SETHEADER_ID",
+        ",HEADER_ID=",
+        "SETROWID=",
+        ",ROWID=",
+        "SET_ROWID_=",
+        ",_ROWID_=",
+        "SETOID=",
+        ",OID=",
+        "DROPTABLEHEADERS",
+        "DROPTABLEIFEXISTSHEADERS",
+    ]
+    .into_iter()
+    .find(|refused| flat.contains(refused))
+    {
+        return Some(refused);
+    }
+    for head in ["INTOHEADERS(", "INTOMAIN.HEADERS("] {
+        for (columns, after) in names_after(flat, head) {
+            if columns.split(',').any(|c| ROW_ID_NAMES.contains(&c)) {
+                return Some("a row id in an insert's columns");
+            }
+            if after.starts_with(")SELECT") {
+                return Some("INSERT ... SELECT into the headers table");
+            }
+        }
+    }
+    for (targets, _) in names_after(flat, "SET(") {
+        if targets.split(',').any(|c| ROW_ID_NAMES.contains(&c)) {
+            return Some("a row id in a SET list");
+        }
+    }
+    // A removal names its table, and never the headers table.
+    for (at, _) in flat.match_indices("DELETEFROM") {
+        let rest = &flat[at + "DELETEFROM".len()..];
+        let rest = rest.strip_prefix("MAIN.").unwrap_or(rest);
+        let named = rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+        let headers = rest.starts_with("HEADERS") && !rest["HEADERS".len()..].starts_with('_');
+        if !named || headers {
+            return Some("a DELETE FROM not naming a table other than headers");
+        }
+    }
+    None
+}
+
+// ─── `/getInfo` carries the reference's members ─────────────────────────────
+
+/// `/getInfo` answers the reference's required members (ts-stack
+/// `ChaintracksClientApi.ts`, `ChaintracksInfoApi`) with this service's own
+/// values: `storage` is the store's kind, `"d1"`; `packages` names this crate
+/// and bsv-rs at the versions built, as `/health`'s `build.crates` does; the
+/// two ingestor lists are the route's (`routes::info_ingestors`), empty from
+/// the store. Every member served before keeps its value. To red: drop or
+/// rename one of the four, or serve `storage` as anything but the store's.
+#[tokio::test]
+async fn get_info_answers_the_reference_members_with_this_services_values() {
+    let db = SqliteDb::migrated();
+    let (_x, _y, a) = chain_to_a(&db).await;
+    let info = serde_json::to_value(get_info(&db, &Chain::Main).await.unwrap()).unwrap();
+    assert_eq!(info["storage"], "d1", "{info}");
+    assert_eq!(info["bulkIngestors"], serde_json::json!([]), "{info}");
+    assert_eq!(info["liveIngestors"], serde_json::json!([]), "{info}");
+    assert_eq!(
+        info["packages"],
+        serde_json::json!([
+            {"name": "rust-chaintracks", "version": env!("CARGO_PKG_VERSION")},
+            {"name": "bsv-rs", "version": "0.9.3"},
+        ]),
+        "{info}"
+    );
+    let health = crate::health::health(&[]);
+    for package in info["packages"].as_array().unwrap() {
+        let name = package["name"].as_str().unwrap();
+        assert_eq!(
+            health["build"]["crates"][name], package["version"],
+            "{name}"
+        );
+    }
+    // The values served before, unchanged.
+    assert_eq!(info["chain"], "main");
+    assert_eq!(info["heightLive"], a.height);
+    assert_eq!(info["heightBulk"], 0);
+    assert_eq!(info["headerCount"], 3);
+    assert_eq!(info["isSyncing"], false);
+    assert_eq!(info["storageType"], "d1");
+}
+
+/// `heightBulk` is 0 (docs/REFERENCE-DIFFERENCES.md): every height is served
+/// from the one store, so there is no bulk tier below it, even where the
+/// store starts at a checkpoint (the reference answers the live range's
+/// lowest height less one). The bulk files under `/headers/` are the
+/// operator's export and no D1 row says where they end. To red: serve the
+/// store's lowest height, or the export's top, as `heightBulk`.
+#[tokio::test]
+async fn height_bulk_is_0_every_height_is_served_from_the_one_store() {
+    let db = SqliteDb::migrated();
+    let (x, _y, a) = chain_to_a(&db).await;
+    assert!(x.height > 0);
+    let info = serde_json::to_value(get_info(&db, &Chain::Main).await.unwrap()).unwrap();
+    assert_eq!(info["heightBulk"], 0, "{info}");
+    assert_eq!(info["heightLive"], a.height);
+    assert_eq!(
+        find_header_for_height(&db, x.height)
+            .await
+            .unwrap()
+            .map(|h| h.hash),
+        Some(x.hash)
+    );
+}
+
+/// Every member `/getInfo` served at v0.7.7, with its JSON type, written out
+/// so a change that drops, renames or retypes one fails here; then the
+/// reference's members. The optional ones are absent until their record
+/// exists and keep their type when present.
+const GET_INFO_MEMBERS: [(&str, &str); 27] = [
+    // Served at v0.7.7 on every answer.
+    ("chain", "string"),
+    ("heightLive", "number"),
+    ("heightBulk", "number"),
+    ("headerCount", "number"),
+    ("isSyncing", "boolean"),
+    ("storageType", "string"),
+    ("lastSyncedAt", "string"),
+    ("lastSyncedHeight", "number"),
+    ("rungTips", "array"),
+    // Served at v0.7.7 when present.
+    ("lastPassAt", "string"),
+    ("linkState", "object"),
+    ("tipAnnounceFailures", "number"),
+    ("tipAnnounceStuckTotal", "number"),
+    ("tipAnnounceSchemaFault", "string"),
+    ("liveLagBlocks", "number"),
+    ("lastSeenHeight", "number"),
+    ("lastSeenAt", "string"),
+    ("lastSyncError", "string"),
+    ("lastSyncErrorAt", "string"),
+    ("syncSchemaFault", "string"),
+    ("validatedHeight", "number"),
+    ("validationComplete", "boolean"),
+    ("validationFault", "string"),
+    // The reference's (`ChaintracksInfoApi`), from 0.8.0.
+    ("storage", "string"),
+    ("bulkIngestors", "array"),
+    ("liveIngestors", "array"),
+    ("packages", "array"),
+];
+
+fn json_type(value: &serde_json::Value) -> &'static str {
+    match value {
+        serde_json::Value::Null => "null",
+        serde_json::Value::Bool(_) => "boolean",
+        serde_json::Value::Number(_) => "number",
+        serde_json::Value::String(_) => "string",
+        serde_json::Value::Array(_) => "array",
+        serde_json::Value::Object(_) => "object",
+    }
+}
+
+/// `/getInfo` keeps every member it served at v0.7.7 with the same name and
+/// JSON type, beside the reference's: with every optional record present the
+/// answer is exactly `GET_INFO_MEMBERS`; from a fresh store, every member
+/// served on every answer is there (the two that read a sync record may be
+/// `null`, as at v0.7.7). To red: drop, rename or retype a member.
+#[tokio::test]
+async fn get_info_keeps_every_member_it_served_at_v0_7_7_with_its_type() {
+    let full = crate::types::ChaintracksInfo {
+        chain: "main".into(),
+        height_live: 3,
+        height_bulk: 0,
+        header_count: 3,
+        is_syncing: false,
+        storage_type: "d1".into(),
+        storage: "d1".into(),
+        bulk_ingestors: vec!["upstream-chaintracks".into()],
+        live_ingestors: vec!["woc".into()],
+        packages: crate::health::packages(),
+        last_synced_at: Some("2026-12-08T00:00:00Z".into()),
+        last_pass_at: Some("2026-12-08T00:00:00Z".into()),
+        link_state: Some(serde_json::json!({"linked": true})),
+        last_synced_height: Some(3),
+        tip_announce_failures: Some(0),
+        tip_announce_stuck_total: Some(0),
+        tip_announce_schema_fault: Some("fault".into()),
+        live_lag_blocks: Some(0),
+        last_seen_height: Some(3),
+        rung_tips: Vec::new(),
+        last_seen_at: Some("2026-12-08T00:00:00Z".into()),
+        last_sync_error: Some("fault".into()),
+        last_sync_error_at: Some("2026-12-08T00:00:00Z".into()),
+        sync_schema_fault: Some("fault".into()),
+        validated_height: Some(3),
+        validation_complete: Some(true),
+        validation_fault: Some("fault".into()),
+    };
+    let full = serde_json::to_value(&full).unwrap();
+    let served: Vec<(&str, &str)> = full
+        .as_object()
+        .unwrap()
+        .iter()
+        .map(|(name, value)| (name.as_str(), json_type(value)))
+        .collect();
+    let mut want = GET_INFO_MEMBERS.to_vec();
+    want.sort();
+    let mut served = served;
+    served.sort();
+    assert_eq!(served, want);
+
+    let db = SqliteDb::migrated();
+    chain_to_a(&db).await;
+    let info = serde_json::to_value(get_info(&db, &Chain::Main).await.unwrap()).unwrap();
+    for (member, kind) in &GET_INFO_MEMBERS[..9] {
+        let got = json_type(&info[*member]);
+        let nullable = matches!(*member, "lastSyncedAt" | "lastSyncedHeight");
+        assert!(
+            got == *kind || (nullable && got == "null"),
+            "{member}: {got}, not {kind}: {info}"
+        );
+    }
+    for (member, kind) in &GET_INFO_MEMBERS[23..] {
+        assert_eq!(json_type(&info[*member]), *kind, "{member}: {info}");
+    }
+}
+
+// ─── The range routes: a linked run from the start (docs/RANGES.md) ─────────
+
+/// The heights of a range answer, read back from its bytes.
+async fn range(db: &SqliteDb, start: u32, count: u32) -> Vec<(u32, String)> {
+    let hex = crate::storage::headers_hex_under(db, crate::storage::Ceiling::All, start, count)
+        .await
+        .unwrap();
+    let bytes = hex::decode(&hex).unwrap();
+    assert_eq!(bytes.len() % 80, 0, "80 bytes a header");
+    bytes
+        .chunks(80)
+        .enumerate()
+        .map(|(i, c)| {
+            let h = BlockHeader::from_bytes(c, start + i as u32).unwrap();
+            (h.height, h.hash)
+        })
+        .collect()
+}
+
+/// The range answers the headers served at consecutive heights from its
+/// start, each the parent of the next: a count past the tip ends at the
+/// tip, a start above the tip answers nothing, a height the active chain
+/// lacks ends the run before it, and at a height with two active rows the
+/// run carries the newest (the one the height routes serve) and ends where
+/// the next height does not name it. To red: answer every active row in
+/// the span (the run with a hole), or the oldest row at a doubled height.
+#[tokio::test]
+async fn a_range_is_a_linked_run_from_its_start_and_never_carries_a_hole() {
+    let db = SqliteDb::migrated();
+    let (x, y, a) = chain_to_a(&db).await;
+    let b = header(H + 1, "b", &a.hash);
+    insert_header(&db, regtest(), &b).await.unwrap();
+    let whole = vec![
+        (x.height, x.hash.clone()),
+        (y.height, y.hash.clone()),
+        (a.height, a.hash.clone()),
+        (b.height, b.hash.clone()),
+    ];
+    assert_eq!(range(&db, H - 2, 4).await, whole, "the run");
+    assert_eq!(
+        range(&db, H - 2, 10_000).await,
+        whole,
+        "past the tip: to the tip"
+    );
+    assert_eq!(range(&db, H - 1, 2).await, whole[1..3], "a span inside");
+    assert!(
+        range(&db, H + 2, 5).await.is_empty(),
+        "above the tip: nothing"
+    );
+    assert!(
+        range(&db, H - 3, 5).await.is_empty(),
+        "a start the chain lacks"
+    );
+
+    // A hole: an active row above a height the active chain lacks.
+    let far = header(H + 3, "far above", &block_hash("a block not stored"));
+    land(&db, &far, true);
+    assert_eq!(
+        range(&db, H - 2, 10).await,
+        whole,
+        "the run ends at the hole"
+    );
+    assert_eq!(
+        range(&db, H + 3, 1).await,
+        vec![(far.height, far.hash.clone())]
+    );
+
+    // Two active rows at H: the newest is served, and b does not name it.
+    let twin = header(H, "a twin", &y.hash);
+    land(&db, &twin, true);
+    assert_eq!(
+        range(&db, H - 2, 10).await,
+        vec![
+            whole[0].clone(),
+            whole[1].clone(),
+            (twin.height, twin.hash.clone())
+        ],
+        "the newest row at a doubled height, and the run ends above it"
+    );
+    let served = crate::storage::find_header_for_height(&db, H)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(served.hash, twin.hash, "the row the height routes serve");
+}

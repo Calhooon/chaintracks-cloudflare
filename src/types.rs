@@ -219,6 +219,13 @@ pub struct InsertHeaderResult {
     pub no_tip: bool,
 }
 
+/// A package and its version (the reference's `ChaintracksPackageInfoApi`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PackageInfo {
+    pub name: String,
+    pub version: String,
+}
+
 /// Chaintracks service info (returned by /getInfo).
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -226,9 +233,29 @@ pub struct ChaintracksInfo {
     pub chain: String,
     pub height_live: u32,
     pub height_bulk: u32,
+    /// The span of the row ids: the highest `header_id` less the lowest,
+    /// plus one (0 for an empty store), two rows read
+    /// (`storage::SQL_COUNT_HEADERS`). It equals the number of header rows,
+    /// active and not, while no row is removed.
     pub header_count: u64,
     pub is_syncing: bool,
     pub storage_type: String,
+    /// The reference's `storage` (`ChaintracksInfoApi`): the store's kind,
+    /// `"d1"`, as `storageType`.
+    #[serde(default)]
+    pub storage: String,
+    /// The reference's `bulkIngestors`: what the deploy takes a span of
+    /// headers from in one call (`routes::info_ingestors`).
+    #[serde(default)]
+    pub bulk_ingestors: Vec<String>,
+    /// The reference's `liveIngestors`: what the deploy takes new headers
+    /// from (`routes::info_ingestors`).
+    #[serde(default)]
+    pub live_ingestors: Vec<String>,
+    /// The reference's `packages`: this crate and bsv-rs at the versions
+    /// built, as `/health`'s `build.crates`.
+    #[serde(default)]
+    pub packages: Vec<PackageInfo>,
     /// RFC3339 timestamp of the last successful sync (from sync_state) —
     /// the API-visible freshness signal (audit M6): consumers must be able
     /// to detect a stale tip instead of trusting it blindly.

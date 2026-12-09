@@ -268,7 +268,36 @@ async fn get_info(db: &worker::D1Database, chain: &Chain, env: &Env) -> Result<R
     let mut info = storage::get_info(db, chain).await?;
     info.rung_tips =
         crate::rungs::for_config(&crate::rungs::configured(env, chain), info.rung_tips);
+    (info.bulk_ingestors, info.live_ingestors) = info_ingestors(
+        chain,
+        |key| env.var(key).ok().map(|v| v.to_string()),
+        env.durable_object(crate::tip_stream::BINDING).is_ok(),
+    );
     wrap_success(&info)
+}
+
+/// `/getInfo`'s `bulkIngestors` and `liveIngestors` (the reference's
+/// members): in bulk, the upstream peer's ranges the cron's catch-up reads
+/// when `UPSTREAM_CHAINTRACKS_URL` is set; live, the configured couriers
+/// (`rungs::definitions`) and the push source when its binding is present.
+pub(crate) fn info_ingestors(
+    chain: &Chain,
+    var: impl Fn(&str) -> Option<String>,
+    push_bound: bool,
+) -> (Vec<String>, Vec<String>) {
+    let bulk = var("UPSTREAM_CHAINTRACKS_URL")
+        .filter(|url| !url.is_empty())
+        .map(|_| "upstream-chaintracks".to_string())
+        .into_iter()
+        .collect();
+    let mut live: Vec<String> = crate::rungs::definitions(chain, var)
+        .into_iter()
+        .map(|d| d.name)
+        .collect();
+    if push_bound {
+        live.push("tip-stream".to_string());
+    }
+    (bulk, live)
 }
 
 async fn current_height(db: &worker::D1Database) -> Result<Response> {
@@ -317,11 +346,9 @@ async fn find_header_hex_for_height(
     chain: &Chain,
     url: &url::Url,
 ) -> Result<Response> {
-    let height: u32 = url
-        .query_pairs()
-        .find(|(k, _)| k == "height")
-        .and_then(|(_, v)| v.parse().ok())
-        .ok_or_else(|| Error::RustError("Missing ?height= parameter".into()))?;
+    let Some(height) = reference_height(url) else {
+        return invalid_parameter();
+    };
 
     let edge = crate::edge::Edge::of(env);
     let key = crate::edge::Key::HeightV1(height).url(&origin(url));
@@ -483,11 +510,9 @@ async fn find_header_hex_for_block_hash(
     env: &Env,
     url: &url::Url,
 ) -> Result<Response> {
-    let hash = url
-        .query_pairs()
-        .find(|(k, _)| k == "hash")
-        .map(|(_, v)| v.to_string())
-        .ok_or_else(|| Error::RustError("Missing ?hash= parameter".into()))?;
+    let Some(hash) = reference_hash(url) else {
+        return invalid_parameter();
+    };
 
     let edge = crate::edge::Edge::of(env);
     let key = crate::edge::Key::HashV1(hash.clone()).url(&origin(url));
@@ -505,20 +530,80 @@ async fn find_header_hex_for_block_hash(
     }
 }
 
-async fn get_headers(db: &worker::D1Database, env: &Env, url: &url::Url) -> Result<Response> {
-    let height: u32 = url
-        .query_pairs()
-        .find(|(k, _)| k == "height")
-        .and_then(|(_, v)| v.parse().ok())
-        .ok_or_else(|| Error::RustError("Missing ?height= parameter".into()))?;
-    let count: u32 = url
-        .query_pairs()
-        .find(|(k, _)| k == "count")
-        .and_then(|(_, v)| v.parse().ok())
-        .unwrap_or(1);
+/// The highest height a reference route takes (ts-stack
+/// `ChaintracksService.ts`, `0x7fffffff`).
+const MAX_HEIGHT: u32 = 0x7fff_ffff;
 
-    // Public cap only ; internal callers (R2 export) read full 100k files.
-    let count = count.min(10_000);
+/// The most headers one range answers (`/getHeaders`, the v2 path).
+const RANGE_CAP: u32 = 10_000;
+
+/// A query parameter given once (the reference refuses a parameter given
+/// twice: its reader gets a list, not a string).
+fn reference_once<'a>(url: &'a url::Url, name: &str) -> Option<std::borrow::Cow<'a, str>> {
+    let mut values = url.query_pairs().filter(|(k, _)| k == name).map(|(_, v)| v);
+    let value = values.next()?;
+    values.next().is_none().then_some(value)
+}
+
+/// A number as the reference service reads one (ts-stack
+/// `ChaintracksService.ts`, `parseUnsignedQuery`): decimal, no sign, no
+/// leading zero, at most `max`.
+fn reference_number(text: &str, max: u32) -> Option<u32> {
+    let decimal = text == "0"
+        || (!text.is_empty()
+            && text.len() <= 10
+            && !text.starts_with('0')
+            && text.bytes().all(|b| b.is_ascii_digit()));
+    decimal
+        .then(|| text.parse::<u64>().ok())
+        .flatten()
+        .filter(|n| *n <= u64::from(max))
+        .map(|n| n as u32)
+}
+
+/// `/findHeaderHexForHeight`'s `height`, read as the reference service
+/// reads it: given once, 0 through `MAX_HEIGHT`. `None` is the reference's
+/// 400.
+pub(crate) fn reference_height(url: &url::Url) -> Option<u32> {
+    reference_number(&reference_once(url, "height")?, MAX_HEIGHT)
+}
+
+/// `/findHeaderHexForBlockHash`'s `hash`, read as the reference service
+/// reads it (`parseHashQuery`): given once, 64 hexadecimal characters in
+/// either case, answered in lower case (the store's case and the edge key's).
+/// `None` is the reference's 400.
+pub(crate) fn reference_hash(url: &url::Url) -> Option<String> {
+    let hash = reference_once(url, "hash")?;
+    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| hash.to_ascii_lowercase())
+}
+
+/// `/getHeaders`'s `height` and `count`, read as the reference service reads
+/// them (ts-stack `ChaintracksService.ts`, `parseUnsignedQuery`): each given
+/// once, in decimal with no sign and no leading zero; `height` 0 through
+/// `MAX_HEIGHT`, `count` 1 through `RANGE_CAP`, the last height asked within
+/// `MAX_HEIGHT`. `None` is the reference's 400.
+pub(crate) fn reference_range(url: &url::Url) -> Option<(u32, u32)> {
+    let height = reference_height(url)?;
+    let count = reference_number(&reference_once(url, "count")?, RANGE_CAP).filter(|c| *c >= 1)?;
+    (u64::from(height) + u64::from(count) - 1 <= u64::from(MAX_HEIGHT)).then_some((height, count))
+}
+
+/// The reference's answer to a parameter it refuses (ts-stack
+/// `ChaintracksService.ts`, `handleErr`).
+fn invalid_parameter() -> Result<Response> {
+    let body = serde_json::json!({
+        "status": "error",
+        "code": "ERR_INVALID_PARAMETER",
+        "description": "The request parameters are invalid."
+    });
+    Ok(Response::from_json(&body)?.with_status(400))
+}
+
+async fn get_headers(db: &worker::D1Database, env: &Env, url: &url::Url) -> Result<Response> {
+    let Some((height, count)) = reference_range(url) else {
+        return invalid_parameter();
+    };
     let edge = crate::edge::Edge::of(env);
     let key = crate::edge::Key::RangeV1 {
         start: height,
@@ -762,7 +847,7 @@ async fn handle_v2(
             };
             // Public cap mirrors the v1 route; huge counts truncate to what
             // exists (the vector expects X-Header-Count <= requested).
-            let count = count.min(10_000);
+            let count = count.min(RANGE_CAP);
             let edge = crate::edge::Edge::of(env);
             let key = crate::edge::Key::RangeV2 {
                 start: height,
@@ -1325,6 +1410,173 @@ async fn event_response_v2(
 
 #[cfg(test)]
 mod tests {
+    /// `/getInfo`'s `bulkIngestors` and `liveIngestors` name what the deploy
+    /// takes headers from: the upstream peer's ranges in bulk when one is
+    /// configured; the configured couriers (three on main, one on test) and
+    /// the push source when its binding is present. To red: name a source
+    /// the deploy does not read, or leave out one it does.
+    #[test]
+    fn get_info_names_the_ingestors_the_deploy_reads() {
+        use crate::types::Chain;
+        let upstream = |key: &str| {
+            (key == "UPSTREAM_CHAINTRACKS_URL").then(|| "https://peer.example".to_string())
+        };
+        assert_eq!(
+            super::info_ingestors(&Chain::Main, upstream, true),
+            (
+                vec!["upstream-chaintracks".to_string()],
+                ["woc", "arcade", "bitails", "tip-stream"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
+        let blank = |key: &str| (key == "UPSTREAM_CHAINTRACKS_URL").then(String::new);
+        assert_eq!(
+            super::info_ingestors(&Chain::Test, blank, false),
+            (Vec::<String>::new(), vec!["woc".to_string()])
+        );
+        assert_eq!(
+            super::info_ingestors(&Chain::Main, |_: &str| None, false).1,
+            ["woc", "arcade", "bitails"].map(String::from).to_vec()
+        );
+    }
+
+    /// `/getInfo`'s `liveIngestors` names the couriers the scheduled pass
+    /// asks (`sync::courier_ladder`, the ladder of `CourierLadder::for_chain`
+    /// whatever URLs are configured), in the same order, on each chain. To
+    /// red: name a courier the ladder lacks, or drop one it holds.
+    #[test]
+    fn live_ingestors_are_the_couriers_the_scheduled_pass_asks() {
+        use crate::couriers::CourierLadder;
+        use crate::types::Chain;
+        for chain in [Chain::Main, Chain::Test] {
+            for urls in [None, Some("https://courier.example".to_string())] {
+                let ladder = CourierLadder::for_chain(
+                    &chain,
+                    crate::woc::WocClient::new(&chain, None),
+                    urls.clone(),
+                    urls.clone(),
+                    0,
+                );
+                let asked: Vec<String> = ladder
+                    .summary()
+                    .split(" · ")
+                    .map(|rung| rung.split(' ').next().unwrap().to_string())
+                    .collect();
+                let var = |key: &str| match key {
+                    "ARCADE_URL" | "BITAILS_URL" => urls.clone(),
+                    _ => None,
+                };
+                assert_eq!(super::info_ingestors(&chain, var, false).1, asked);
+                let mut pushed = asked.clone();
+                pushed.push("tip-stream".to_string());
+                assert_eq!(super::info_ingestors(&chain, var, true).1, pushed);
+            }
+        }
+    }
+
+    /// `/getHeaders` reads `height` and `count` as the reference service
+    /// does (ts-stack `ChaintracksService.ts`, `parseUnsignedQuery`): a
+    /// count over the cap, a count of 0 or none, a height missing or out of
+    /// range, a form that is not plain decimal, or a parameter given twice
+    /// is refused (its 400). To red: cap a count, default a missing one, or
+    /// take a missing height.
+    #[test]
+    fn get_headers_reads_its_parameters_as_the_reference_does() {
+        let read = |query: &str| {
+            super::reference_range(
+                &url::Url::parse(&format!("https://worker.test/getHeaders{query}")).unwrap(),
+            )
+        };
+        for refused in [
+            "?height=0&count=10001",
+            "?height=0&count=0",
+            "?height=0",
+            "?count=1",
+            "?height=&count=1",
+            "?height=x&count=1",
+            "?height=-1&count=1",
+            "?height=01&count=1",
+            "?height=+1&count=1",
+            "?height=0&count=1.5",
+            "?height=0&count=01",
+            "?height=2147483648&count=1",
+            "?height=99999999999&count=1",
+            "?height=2147483647&count=2",
+            "?height=0&height=1&count=1",
+            "?height=0&count=1&count=2",
+        ] {
+            assert_eq!(read(refused), None, "{refused}");
+        }
+        assert_eq!(read("?height=0&count=1"), Some((0, 1)));
+        assert_eq!(read("?height=0&count=10000"), Some((0, 10_000)));
+        assert_eq!(read("?count=5&height=950000"), Some((950_000, 5)));
+        assert_eq!(read("?height=2147483647&count=1"), Some((2_147_483_647, 1)));
+        assert_eq!(
+            read("?height=2147473648&count=10000"),
+            Some((2_147_473_648, 10_000))
+        );
+    }
+
+    /// `/findHeaderHexForHeight` and `/findHeaderHexForBlockHash` read
+    /// their parameter as the reference service does (ts-stack
+    /// `ChaintracksService.ts`, `parseUnsignedQuery` and `parseHashQuery`):
+    /// a height given once in plain decimal, 0 through 2147483647; a hash
+    /// of 64 hexadecimal characters in either case, read in lower case.
+    /// Anything else is refused (its 400). To red: take a sign, a leading
+    /// zero or a height above the highest, or read a hash as given.
+    #[test]
+    fn the_header_routes_read_their_parameter_as_the_reference_does() {
+        let at = |query: &str| {
+            url::Url::parse(&format!("https://worker.test/findHeader{query}")).unwrap()
+        };
+        for refused in [
+            "",
+            "?height=",
+            "?height=x",
+            "?height=-1",
+            "?height=+5",
+            "?height=007",
+            "?height=1.5",
+            "?height=2147483648",
+            "?height=4294967295",
+            "?height=99999999999",
+            "?height=1&height=2",
+        ] {
+            assert_eq!(super::reference_height(&at(refused)), None, "{refused}");
+        }
+        assert_eq!(super::reference_height(&at("?height=0")), Some(0));
+        assert_eq!(
+            super::reference_height(&at("?height=950000")),
+            Some(950_000)
+        );
+        assert_eq!(
+            super::reference_height(&at("?height=2147483647")),
+            Some(2_147_483_647)
+        );
+
+        let block_hash = "00000000000000000a0b0c0d0e0f00112233445566778899aabbccddeeff0011";
+        for refused in [
+            String::new(),
+            "?hash=".to_string(),
+            format!("?hash={}", &block_hash[1..]),
+            format!("?hash={block_hash}0"),
+            format!("?hash={}g", &block_hash[1..]),
+            format!("?hash=0x{}", &block_hash[2..]),
+            format!("?hash={block_hash}&hash={block_hash}"),
+        ] {
+            assert_eq!(super::reference_hash(&at(&refused)), None, "{refused}");
+        }
+        assert_eq!(
+            super::reference_hash(&at(&format!("?hash={block_hash}"))),
+            Some(block_hash.to_string())
+        );
+        assert_eq!(
+            super::reference_hash(&at(&format!("?hash={}", block_hash.to_uppercase()))),
+            Some(block_hash.to_string())
+        );
+    }
+
     #[test]
     fn test_wrap_success_format() {
         // Verify the wrapper format matches ChaintracksService
