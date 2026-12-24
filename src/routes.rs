@@ -473,7 +473,8 @@ async fn kept_header(edge: crate::edge::Edge, origin: &str, height: u32) -> Opti
 /// [`GRACE_BLOCKS`] above the tip are read through once for the call, as the
 /// single route reads one, up to the highest. The answer is then the store's
 /// one read made after it, and the judged headers that stand on that read. A
-/// height the read-through does not give is absent, never the call's refusal.
+/// height the read-through does not give is absent; a failed read of the store
+/// is the call's error, as on every route.
 async fn find_header_hex_for_heights(
     db: &worker::D1Database,
     env: &Env,

@@ -127,13 +127,15 @@ const WORKERS: Ipv6Addr = Ipv6Addr::new(0x2a06, 0x98c0, 0x3600, 0, 0, 0, 0, 0x10
 
 /// The key a caller is counted by: an IPv4 address itself, an IPv6 address by
 /// its /64 (one subscriber's network), and a caller at [`WORKERS`] by the zone
-/// `CF-Worker` names, which the platform sets on such a request. The zone is
-/// read beside that address alone. `None` where the text is no address.
+/// `CF-Worker` names where the request carries it, as `zone:` and the name. An
+/// address's key begins with a hexadecimal digit or a colon, and [`ALL`] with
+/// an `a`, so neither can begin as a zone's does. The zone is read beside that
+/// address alone. `None` where the text is no address.
 pub fn caller_key(address: &str, zone: Option<&str>) -> Option<String> {
     let ip: IpAddr = address.trim().parse().ok()?;
     if ip == IpAddr::V6(WORKERS) {
         if let Some(name) = zone.and_then(host_name) {
-            return Some(name);
+            return Some(format!("zone:{name}"));
         }
     }
     Some(match ip.to_canonical() {

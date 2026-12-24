@@ -177,14 +177,13 @@ The deploy's `[vars]` and secrets that shape the feed and the header routes
 | `HEADER_EDGE_PURGE_TOKEN` | secret | as above | the purge token, read by `env.secret` alone |
 | `CHAIN_EVENT_WEBHOOK_URLS`, `CHAIN_EVENT_WEBHOOK_TOKEN` | var, secret | no outbox | the outbox targets and their bearer |
 | `CHAIN_EVENT_STREAM_BOUND` | var | 900 | a test hook: a lower stream bound, never a higher one |
-| `CALLER_BUDGET` | rate limiting binding | not counted; a warning names the binding, once an isolate | requests a minute for one caller address, on every route open to anyone (3,000 in the example) |
-| `BULK_BUDGET` | rate limiting binding | as above | ranges of more than 100 headers, stream openings and bulk files a minute for one caller address (20) |
-| `READ_THROUGH_BUDGET` | rate limiting binding | as above | read-throughs above the tip a minute for one caller address, the calls that carry none together (300) |
+| `CALLER_BUDGET` | rate limiting binding | not counted; a warning names the binding, once an isolate | requests a minute for one caller, on every route open to anyone (3,000 in the example) |
+| `BULK_BUDGET` | rate limiting binding | as above | ranges of more than 100 headers, stream openings and bulk files a minute for one caller (20) |
+| `READ_THROUGH_BUDGET` | rate limiting binding | as above | read-throughs above the tip a minute for one caller, the calls that carry no caller address together (300) |
 | `SHARED_BUDGET` | rate limiting binding | as above | calls a minute that carry no caller address, all together (6,000) |
 
-A caller at the address Cloudflare gives every Worker's request to another zone
-is counted by its zone's name (`CF-Worker`) in place of that address. The four
-budgets, their keys and the 429 past one are
+A caller from another zone's Worker is counted by its zone's name (`CF-Worker`).
+The four budgets, their keys and the 429 past one are
 [docs/BUDGET.md](docs/BUDGET.md), "The request budgets". The bindings are read
 by Wrangler 4.36 or later.
 

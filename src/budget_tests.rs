@@ -127,11 +127,12 @@ fn a_caller_is_counted_by_its_ipv4_address_or_its_ipv6_64() {
 fn a_caller_from_another_zones_worker_is_counted_by_its_zone() {
     let workers = "2a06:98c0:3600::103";
     let long = "a".repeat(253);
+    let long_key = format!("zone:{long}");
     for (zone, key) in [
-        ("one.example", "one.example"),
-        ("One.EXAMPLE", "one.example"),
-        ("xn--bcher-kva.example", "xn--bcher-kva.example"),
-        (long.as_str(), long.as_str()),
+        ("one.example", "zone:one.example"),
+        ("One.EXAMPLE", "zone:one.example"),
+        ("xn--bcher-kva.example", "zone:xn--bcher-kva.example"),
+        (long.as_str(), long_key.as_str()),
     ] {
         assert_eq!(caller_key(workers, Some(zone)).as_deref(), Some(key));
     }
