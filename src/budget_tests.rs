@@ -143,11 +143,17 @@ fn a_call_with_no_address_draws_on_the_one_shared_budget() {
 }
 
 #[test]
-fn the_read_through_draws_on_one_budget_for_all_callers() {
-    for address in [Some(V4), Some("2001:db8::1"), None] {
+fn the_read_through_draws_on_its_callers_own_allowance() {
+    for (address, key) in [
+        (Some(V4), V4),
+        (Some("2001:db8:1:2::9"), "2001:db8:1:2::/64"),
+        // the calls that carry no address share one
+        (None, ALL),
+        (Some("unknown"), ALL),
+    ] {
         assert_eq!(
             draws(Class::ReadThrough, address),
-            [draw(READ_THROUGH, ALL)],
+            [draw(READ_THROUGH, key)],
             "{address:?}"
         );
     }
@@ -224,7 +230,7 @@ fn the_example_configuration_sets_every_budget() {
     for (budget, id, limit) in [
         (CALLER, "caller", 3_000),
         (BULK, "bulk", 20),
-        (READ_THROUGH, "read-through", 20),
+        (READ_THROUGH, "read-through", 300),
         (SHARED, "shared", 6_000),
     ] {
         for (table, beta) in [("ratelimits", ""), ("env.beta.ratelimits", "beta-")] {

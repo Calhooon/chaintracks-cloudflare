@@ -1,8 +1,9 @@
 // The request budgets on the compiled Worker, over the platform's rate
 // limiting bindings as the local runtime carries them: a caller inside each
 // budget and past it, a call that carries no caller address, a binding that is
-// absent and one that does not answer. Small limits stand in for the figures
-// of wrangler.toml. Fully local; no deploy.
+// absent, one whose call fails and one that never answers. Small limits stand
+// in for the figures of wrangler.toml, but where a check names the example's.
+// Fully local; no deploy.
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -103,6 +104,21 @@ const past = (answer, what) => {
   assert.equal(answer.headers.get('access-control-allow-origin'), '*', what)
 }
 
+// A Worker that reaches the service by service binding: its call carries no
+// caller address.
+const BOUND = {
+  name: 'bound', routes: ['bound.test/*'], serviceBindings: {HEADERS: 'headers'},
+  modules: true, compatibilityDate: '2024-01-01',
+  script: `export default { fetch(request, env) {
+    const url = new URL(request.url)
+    return env.HEADERS.fetch('https://headers.test' + url.pathname + url.search)
+  } }`,
+}
+const unaddressed = async (mf, path) => {
+  const response = await mf.dispatchFetch('https://bound.test' + path)
+  return {status: response.status, body: await response.text(), headers: response.headers}
+}
+
 const PLENTY = {CALLER_BUDGET: 1000, BULK_BUDGET: 1000, READ_THROUGH_BUDGET: 1000, SHARED_BUDGET: 1000}
 
 const checks = {
@@ -154,7 +170,7 @@ const checks = {
       for (const [i, [path, status]] of routes.entries()) {
         const caller = '198.51.100.' + (i + 1)
         for (let n = 0; n < 2; n++) assert.equal((await get(path, caller)).status, status, path)
-        past(await get(path, caller), path)
+        past(await get(path, caller), path) // readable by a page's script, as `past` holds
         // The caller's other reads go on, a range of at most 100 headers among them.
         assert.equal((await get('/currentHeight', caller)).status, 200, path)
         assert.equal((await get('/getHeaders?height=0&count=100', caller)).status, 200, path)
@@ -182,34 +198,62 @@ const checks = {
     }
   },
 
-  async 'the read-through above the tip draws on one budget for all callers, before any request goes out'() {
-    const {mf, get, out, logged} = await start({budgets: {...PLENTY, READ_THROUGH_BUDGET: 3}})
+  async 'the read-through above the tip draws on the allowance of its caller, before any request goes out'() {
+    const {mf, get, out, logged} = await start({budgets: {...PLENTY, READ_THROUGH_BUDGET: 3}, others: [BOUND]})
     const root = '44'.repeat(32)
     const routes = [
       `/findHeaderHexForHeight?height=${TIP + 1}`,
       `/isValidRootForHeight?height=${TIP + 1}&root=${root}`,
       `/v2/header/height/${TIP + 1}`,
     ]
+    // Each route once from a caller: no courier holds the header, each was asked.
+    const inside = async (ask, who) => {
+      for (const path of routes) {
+        const before = out.length
+        assert.equal((await ask(path)).status, 404, `${who}, inside its allowance: ${path}`)
+        assert(out.length > before, `the couriers were asked for ${who}: ${path}`)
+      }
+    }
+    const beyond = async (ask, who) => {
+      const before = out.length
+      for (const path of routes) past(await ask(path), `${who}, past its allowance: ${path}`)
+      assert.equal(out.length, before, 'past the budget no request goes out')
+    }
+    const from = address => path => get(path, address)
     try {
       await earlyInTheMinute()
       // At the tip, and further above it than the read-through reaches: no draw.
       for (let i = 0; i < 5; i++) {
-        assert.equal((await get(`/findHeaderHexForHeight?height=${TIP}`, '192.0.2.9')).status, 200)
-        assert.equal((await get(`/findHeaderHexForHeight?height=${TIP + 7}`, '192.0.2.9')).status, 404)
+        assert.equal((await get(`/findHeaderHexForHeight?height=${TIP}`, '192.0.2.10')).status, 200)
+        assert.equal((await get(`/findHeaderHexForHeight?height=${TIP + 7}`, '192.0.2.10')).status, 404)
       }
       assert.deepEqual(out, [])
-      for (const [i, path] of routes.entries()) {
-        const before = out.length
-        assert.equal((await get(path, '192.0.2.' + (10 + i))).status, 404, 'no courier holds it: ' + path)
-        assert(out.length > before, 'the couriers were asked: ' + path)
-      }
-      const asked = out.length
-      for (const [i, path] of routes.entries()) past(await get(path, '192.0.2.' + (20 + i)), path)
-      assert.equal(out.length, asked, 'past the budget no request goes out')
-      assert.equal((await get(`/isValidRootForHeight?height=${TIP}&root=${'22'.repeat(32)}`, '192.0.2.20')).status, 200, 'a held height is answered')
-      const said = await logged(3)
-      assert.equal(said.length, 3)
+      await inside(from('192.0.2.10'), 'one caller')
+      await beyond(from('192.0.2.10'), 'one caller')
+      await inside(from('192.0.2.11'), 'another caller')
+      await inside(from('2001:db8:1:2::1'), 'a caller by its /64')
+      await beyond(from('2001:db8:1:2:ffff::2'), 'the same /64')
+      await inside(path => unaddressed(mf, path), 'the calls with no address')
+      await beyond(path => unaddressed(mf, path), 'the calls with no address')
+      await inside(from('192.0.2.12'), 'a third caller')
+      assert.equal((await get(`/isValidRootForHeight?height=${TIP}&root=${'22'.repeat(32)}`, '192.0.2.10')).status, 200, 'a held height is answered')
+      const said = await logged(9)
+      assert.equal(said.length, 9)
       for (const line of said) assert.match(line, /budget READ_THROUGH_BUDGET: past its limit, class read-through/)
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async "the read-through at the example's figure: twenty-five calls with no address in a minute are answered"() {
+    const entry = readFileSync('wrangler.toml', 'utf8').match(/^\[\[ratelimits\]\]\nname = "READ_THROUGH_BUDGET"\n[^[]*\[ratelimits\.simple\]\nlimit = (\d+)\nperiod = 60$/m)
+    assert(entry, 'wrangler.toml sets the figure')
+    const {mf} = await start({budgets: {...PLENTY, READ_THROUGH_BUDGET: Number(entry[1])}, others: [BOUND]})
+    try {
+      await earlyInTheMinute()
+      for (let i = 1; i <= 25; i++) {
+        assert.equal((await unaddressed(mf, `/findHeaderHexForHeight?height=${TIP + 1}`)).status, 404, `call ${i} of 25, no courier holds it`)
+      }
     } finally {
       await mf.dispose()
     }
@@ -268,21 +312,27 @@ const checks = {
     }
   },
 
-  async 'no binding configured: the route answers, one line names the binding'() {
+  async 'no binding configured: every request is answered, one line an isolate names each binding'() {
     const {mf, get, logged} = await start({})
     try {
-      const answer = await get('/currentHeight', '192.0.2.60')
-      assert.equal(answer.status, 200)
-      assert.equal(answer.body, `{"status":"success","value":${TIP}}`)
-      const said = await logged(1)
-      assert.equal(said.length, 1)
-      assert.match(said[0], /budget CALLER_BUDGET: no such binding; request served/)
+      for (let i = 0; i < 3; i++) {
+        const answer = await get('/currentHeight', '192.0.2.60')
+        assert.equal(answer.status, 200)
+        assert.equal(answer.body, `{"status":"success","value":${TIP}}`)
+        assert.equal((await get('/getHeaders?height=0&count=101', '192.0.2.60')).status, 200)
+        assert.equal((await get(`/findHeaderHexForHeight?height=${TIP + 1}`, '192.0.2.60')).status, 404)
+      }
+      const said = await logged(4) // waits for a fourth, which never comes
+      assert.equal(said.length, 3, 'one line for each absent binding')
+      for (const name of ['CALLER_BUDGET', 'BULK_BUDGET', 'READ_THROUGH_BUDGET']) {
+        assert.equal(said.filter(l => l.includes(`budget ${name}: no such binding; request served`)).length, 1, name)
+      }
     } finally {
       await mf.dispose()
     }
   },
 
-  async 'a binding that does not answer: the route answers, one line names the binding'() {
+  async 'a binding whose call fails: the route answers, one line names the binding'() {
     const {mf, get, logged, lines} = await start({
       wrapped: {CALLER_BUDGET: {scriptName: 'broken'}},
       others: [{
@@ -297,6 +347,33 @@ const checks = {
       assert.equal(said.length, 1)
       assert.match(said[0], /budget CALLER_BUDGET: the binding did not answer; request served/)
       assert(!lines.join('').includes('192.0.2.61'), 'no line carries a caller address')
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'a binding that never answers: the route answers inside 2 s, a line names the binding'() {
+    const {mf, get, logged} = await start({
+      wrapped: {CALLER_BUDGET: {scriptName: 'silent'}, BULK_BUDGET: {scriptName: 'silent'}},
+      others: [{
+        name: 'silent', modules: true,
+        script: `class Ratelimit { limit() { return new Promise(() => {}) } }
+          export default () => new Ratelimit()`,
+      }],
+    })
+    try {
+      // The Worker is up before the clock starts: a preflight draws on no budget.
+      assert.equal((await get('/currentHeight', '192.0.2.62', {method: 'OPTIONS'})).status, 204)
+      for (const path of ['/currentHeight', '/getHeaders?height=0&count=101']) {
+        const answer = await Promise.race([
+          get(path, '192.0.2.62'),
+          pause(2000).then(() => ({status: 'no answer within 2 s'})),
+        ])
+        assert.equal(answer.status, 200, `${path}: ${answer.status}`)
+      }
+      const said = await logged(3)
+      assert.equal(said.length, 3, 'a line for each count that had no answer')
+      for (const line of said) assert.match(line, /budget (CALLER|BULK)_BUDGET: the binding did not answer; request served/)
     } finally {
       await mf.dispose()
     }
