@@ -2084,6 +2084,37 @@ pub async fn served_ceiling_and_tip(db: &impl HeaderDb) -> worker::Result<(Ceili
     Ok((ceiling, row.tip_height.map(|h| h as u32)))
 }
 
+/// The served headers at the heights of a JSON array (one bind), under the
+/// ceiling [`served_ceiling`] reads, in one statement and so one view of the
+/// chain. One row a height asked, by one seek of the composite index; NULLs
+/// where the height has no served header.
+pub(crate) const SQL_ACTIVE_HEADERS_AT: &str = "SELECT h.header_id, h.previous_header_id, h.previous_hash, h.height, h.is_active, h.is_chain_tip, h.hash, h.chain_work, h.version, h.merkle_root, h.time, h.bits, h.nonce FROM sync_state s LEFT JOIN json_each(?1) j LEFT JOIN headers h ON h.is_active = 1 AND h.height = j.value AND (s.validation_complete = 1 OR h.height <= s.validated_height) WHERE s.id = 1";
+
+/// The served header at each of `heights` that has one, ascending: the row
+/// the height routes serve, the newest where two are active.
+pub async fn find_headers_for_heights(
+    db: &impl HeaderDb,
+    heights: &std::collections::BTreeSet<u32>,
+) -> worker::Result<Vec<BlockHeader>> {
+    let rows: Vec<HeaderRow> = Query::new(SQL_ACTIVE_HEADERS_AT)
+        .bind(serde_json::to_string(heights)?)
+        .all(db)
+        .await?;
+    if rows.is_empty() {
+        return Err(worker::Error::RustError(
+            "sync_state row 1 is missing".into(),
+        ));
+    }
+    let mut headers: Vec<BlockHeader> = rows
+        .into_iter()
+        .filter(|row| row.header_id.is_some())
+        .map(HeaderRow::into_block_header)
+        .collect();
+    headers.sort_by_key(|h| (h.height, std::cmp::Reverse(h.header_id)));
+    headers.dedup_by_key(|h| h.height);
+    Ok(headers)
+}
+
 /// `count` headers from `start` as hex, clipped to `ceiling` (the range
 /// routes, the ceiling read with the tip by [`served_ceiling_and_tip`]).
 ///
@@ -2541,6 +2572,24 @@ mod tests {
             assert!(
                 c.contains("COVERING INDEX idx_headers_active_height"),
                 "{c}"
+            );
+        }
+
+        /// One call for many heights seeks the composite index once a height,
+        /// whatever the store's size, and scans the list asked alone.
+        #[test]
+        fn the_headers_of_many_heights_are_one_seek_each() {
+            let db = crate::host_harness::SqliteDb::migrated();
+            let p = plan(db.conn(), SQL_ACTIVE_HEADERS_AT, &[&"[5,7]"]);
+            let steps: Vec<&str> = p.lines().collect();
+            assert_eq!(steps.len(), 3, "{p}");
+            assert_eq!(steps[0], "SEARCH s USING INTEGER PRIMARY KEY (rowid=?)");
+            assert!(steps[1].starts_with("SCAN j VIRTUAL TABLE"), "{p}");
+            assert!(
+                steps[2].starts_with(
+                    "SEARCH h USING INDEX idx_headers_active_height (is_active=? AND height=?)"
+                ),
+                "{p}"
             );
         }
 

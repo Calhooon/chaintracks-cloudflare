@@ -1,10 +1,11 @@
 // The request budgets on the compiled Worker, over the platform's rate
 // limiting bindings as the local runtime carries them: a caller inside each
 // budget and past it, a call that carries no caller address, a binding that is
-// absent, one whose call fails and one that never answers. Small limits stand
-// in for the figures of wrangler.toml, but where a check names the example's.
+// absent, one whose call fails and one that never answers; and the one call for
+// the headers of many heights, its answers and its count. Small limits stand in for the figures of wrangler.toml, but where a check names the example's.
 // Fully local; no deploy.
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -22,7 +23,8 @@ async function earlyInTheMinute() {
 }
 
 // The service (named headers) with these budgets, beside any other Workers.
-async function start({budgets, store = true, wrapped, others = []}) {
+// `courier` answers a request that leaves the service, or nothing: a 503.
+async function start({budgets, store = true, tip = true, wrapped, others = [], vars = {}, courier = () => undefined}) {
   const lines = []
   const out = []
   const mf = new Miniflare({
@@ -35,13 +37,13 @@ async function start({budgets, store = true, wrapped, others = []}) {
       scriptPath: resolve('build/worker/shim.mjs'),
       modulesRules: [{type: 'ESModule', include: ['**/*.js', '**/*.mjs']}, {type: 'CompiledWasm', include: ['**/*.wasm']}],
       compatibilityDate: '2024-01-01',
-      bindings: {CHAIN_EVENT_FEED: process.env.CHAIN_EVENT_FEED ?? '1', CHAIN: 'main', ADMIN_TOKEN: 'local'},
+      bindings: {CHAIN_EVENT_FEED: process.env.CHAIN_EVENT_FEED ?? '1', CHAIN: 'main', ADMIN_TOKEN: 'local', ...vars},
       ...(store ? {d1Databases: ['DB'], r2Buckets: ['BULK_HEADERS']} : {}),
       ...(budgets ? {ratelimits: limits(budgets)} : {}),
       ...(wrapped ? {wrappedBindings: wrapped} : {}),
       outboundService: request => {
         out.push(request.url)
-        return new Response('unavailable', {status: 503})
+        return courier(new URL(request.url)) ?? new Response('unavailable', {status: 503})
       },
     }, ...others],
   })
@@ -63,7 +65,7 @@ print(json.dumps(statements))
       await db.batch(JSON.parse(parsed.stdout).map(sql => db.prepare(sql)))
     }
     // One held block: the active tip, the store's checks complete.
-    await db.batch([
+    if (tip) await db.batch([
       db.prepare('INSERT INTO headers (previous_hash,height,is_active,is_chain_tip,hash,chain_work,version,merkle_root,time,bits,nonce) VALUES (?,?,1,1,?,?,?,?,?,?,?)')
         .bind('11'.repeat(32), TIP, '33'.repeat(32), '0'.repeat(64), 1, '22'.repeat(32), 1231006505, 486604799, 0),
       db.prepare('UPDATE sync_state SET validation_complete = 1 WHERE id = 1'),
@@ -109,15 +111,98 @@ const past = (answer, what) => {
 const BOUND = {
   name: 'bound', routes: ['bound.test/*'], serviceBindings: {HEADERS: 'headers'},
   modules: true, compatibilityDate: '2024-01-01',
-  script: `export default { fetch(request, env) {
+  script: `export default { async fetch(request, env) {
     const url = new URL(request.url)
-    return env.HEADERS.fetch('https://headers.test' + url.pathname + url.search)
+    const init = request.method === 'POST' ? {method: 'POST', body: await request.text()} : {}
+    const zone = request.headers.get('CF-Worker')
+    if (zone) init.headers = {'CF-Worker': zone}
+    return env.HEADERS.fetch('https://headers.test' + url.pathname + url.search, init)
   } }`,
 }
-const unaddressed = async (mf, path) => {
-  const response = await mf.dispatchFetch('https://bound.test' + path)
+const unaddressed = async (mf, path, init) => {
+  const response = await mf.dispatchFetch('https://bound.test' + path, init)
   return {status: response.status, body: await response.text(), headers: response.headers}
 }
+
+// The one call for the headers of many heights.
+const MANY = '/findHeaderHexForHeights'
+const asking = heights => ({method: 'POST', body: JSON.stringify({heights})})
+
+// Active headers at the heights 0 through `last`, but the tip's (held already)
+// and those of `without`, where an inactive row stands.
+async function hold(mf, last, without = []) {
+  const db = await mf.getD1Database('DB', 'headers')
+  await db.prepare(`WITH RECURSIVE seq(h) AS (SELECT 0 UNION ALL SELECT h + 1 FROM seq WHERE h < ?1)
+    INSERT INTO headers (previous_hash,height,is_active,is_chain_tip,hash,chain_work,version,merkle_root,time,bits,nonce)
+    SELECT printf('%064x', h + 1000000), h, h NOT IN (SELECT value FROM json_each(?2)), 0, printf('%064x', h + 1000001), printf('%064x', h),
+      536870912, printf('%064x', h * 7919 + 5000000), 1231006505 + h, 486604799, h * 3000000 FROM seq WHERE h <> ?3`)
+    .bind(last, JSON.stringify(without), TIP).run()
+  return db
+}
+
+// The 80 bytes of the header the single route answers, as hex.
+function frame(header) {
+  const number = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b }
+  const reversed = hash => Buffer.from(hash, 'hex').reverse()
+  return Buffer.concat([number(header.version), reversed(header.previousHash), reversed(header.merkleRoot),
+    number(header.time), number(header.bits), number(header.nonce)]).toString('hex')
+}
+
+// The real run 886001..=888000 (src/testdata/README.md), stored through the
+// service's own ingest up to REAL_TIP; a courier holds the heights of `holds`.
+const FIRST = 886001
+const ANCHOR = 886147
+const REAL_TIP = 886200
+const run = readFileSync('src/testdata/main_886001_888000.bin')
+const raw = height => run.subarray((height - FIRST) * 80, (height - FIRST + 1) * 80)
+const sha = bytes => createHash('sha256').update(bytes).digest()
+const flip = bytes => Buffer.from(bytes).reverse().toString('hex')
+const hashOf = height => flip(sha(sha(raw(height))))
+const fields = height => {
+  const b = raw(height)
+  return {
+    version: b.readUInt32LE(0), previousHash: flip(b.subarray(4, 36)), merkleRoot: flip(b.subarray(36, 68)),
+    time: b.readUInt32LE(68), bits: b.readUInt32LE(72), nonce: b.readUInt32LE(76), height, hash: hashOf(height),
+  }
+}
+async function startReal(budgets, holds) {
+  const asked = [] // the heights the courier was asked for, in order
+  const service = await start({
+    budgets, tip: false,
+    vars: {CHECKPOINTS: `${ANCHOR}:${hashOf(ANCHOR)}`, ARCADE_URL: 'https://arcade.test', BITAILS_URL: 'https://bitails.test'},
+    courier: url => {
+      const at = url.hostname === 'arcade.test' && url.pathname.match(/\/header\/height\/(\d+)$/)
+      if (!at) return undefined
+      asked.push(+at[1])
+      return holds.has(+at[1]) ? new Response(JSON.stringify(fields(+at[1])), {headers: {'content-type': 'application/json'}}) : undefined
+    },
+  })
+  const stored = await service.get(`/admin/ingest?start=${FIRST}`, undefined, {
+    method: 'POST', headers: {Authorization: 'Bearer local'}, body: run.subarray(0, (REAL_TIP - FIRST + 1) * 80).toString('hex'),
+  })
+  assert.equal(stored.status, 200, stored.body)
+  // One call for `heights`: 200, and exactly the headers of `held`.
+  const many = async (address, heights, held, what) => {
+    const answer = await service.get(MANY, address, asking(heights))
+    assert.equal(answer.status, 200, `${what}: ${answer.body}`)
+    const value = held.map(height => ({height, hex: raw(height).toString('hex')}))
+    assert.deepEqual(JSON.parse(answer.body), {status: 'success', value}, what)
+  }
+  // The tip's height, once it is `height` (or 10 s passed).
+  const landed = async height => {
+    let tip
+    for (let i = 0; i < 100; i++) {
+      tip = JSON.parse((await service.get('/currentHeight', '192.0.2.99')).body).value
+      if (tip === height) break
+      await pause(100)
+    }
+    assert.equal(tip, height, 'the headers read through landed')
+  }
+  return {...service, asked, many, landed}
+}
+
+// The address the platform gives a Worker's request to another zone.
+const WORKERS = '2a06:98c0:3600::103'
 
 const PLENTY = {CALLER_BUDGET: 1000, BULK_BUDGET: 1000, READ_THROUGH_BUDGET: 1000, SHARED_BUDGET: 1000}
 
@@ -307,6 +392,258 @@ const checks = {
       const said = await logged(1)
       assert.equal(said.length, 1)
       assert.match(said[0], /budget SHARED_BUDGET: past its limit, class read/)
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'the headers of many heights: each held height once, ascending, byte for byte as the single route gives it'() {
+    const {mf, get, out} = await start({budgets: {...PLENTY, CALLER_BUDGET: 5000}})
+    try {
+      await hold(mf, 1100, [50])
+      const single = async height => {
+        const answer = await get(`/findHeaderHexForHeight?height=${height}`, '192.0.2.80')
+        assert.equal(answer.status, 200, `the single route, ${height}`)
+        return {height, hex: frame(JSON.parse(answer.body).value)}
+      }
+      const many = async heights => {
+        const answer = await get(MANY, '192.0.2.80', asking(heights))
+        assert.equal(answer.status, 200, answer.body)
+        assert.equal(answer.headers.get('content-type'), 'application/json')
+        assert.equal(answer.headers.get('access-control-allow-origin'), '*')
+        return answer.body
+      }
+      const success = value => JSON.stringify({status: 'success', value})
+
+      // Any order, repeats, a height with no active header, heights above the
+      // tip's and above any chain's.
+      const some = []
+      for (const height of [0, 7, TIP, 1100]) some.push(await single(height))
+      assert.equal(await many([1100, 7, 50, 0, 7, TIP, 1101, 4294967296, 9007199254740991, 1100]), success(some))
+      assert.equal(await many([7]), success([some[1]]))
+      assert.equal(await many([50]), success([]), 'none held: an empty list, never an error')
+      assert.equal(await many([TIP + 1001]), success([]), 'and no courier is asked')
+      assert.deepEqual(out, [])
+      const range = JSON.parse((await get('/getHeaders?height=7&count=1', '192.0.2.80')).body).value
+      assert.equal(some[1].hex, range, "the range route's 80 bytes")
+
+      // 1,000 heights, each compared.
+      const thousand = Array.from({length: 1000}, (_, i) => 1099 - i)
+      const all = JSON.parse(await many(thousand)).value
+      assert.equal(all.length, 1000)
+      assert.deepEqual(all.map(v => v.height), [...thousand].reverse())
+      for (const i of [0, 1, 250, 999]) assert.deepEqual(all[i], await single(all[i].height))
+      for (const {hex} of all) assert.match(hex, /^[0-9a-f]{160}$/)
+      assert.equal((await get(MANY, '192.0.2.80')).status, 404, 'another method')
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'the headers of many heights: a body of another shape, an empty list and 1,001 heights are a 400'() {
+    const {mf, get} = await start({budgets: PLENTY})
+    try {
+      const refused = '{"code":"ERR_INVALID_HEIGHTS","description":"The body must be {\\"heights\\":[...]} with 1 to 1000 non-negative integers.","status":"error"}'
+      const bodies = [
+        undefined, '', 'x', '[]', '[[7]]', '7', 'null', '{}', '{"heights":[7]', '{"height":[7]}',
+        '{"heights":7}', '{"heights":null}', '{"heights":[]}', '{"heights":["7"]}', '{"heights":[7,-1]}',
+        '{"heights":[7.5]}', '{"heights":[null]}', '{"heights":[[7]]}',
+        asking(Array.from({length: 1001}, (_, i) => i)).body,
+        asking(Array(1001).fill(7)).body,
+        `{"heights":[7${' '.repeat(65536)}]}`,
+      ]
+      for (const body of bodies) {
+        const answer = await get(MANY, '192.0.2.81', {method: 'POST', body})
+        const what = String(body).slice(0, 40)
+        assert.equal(answer.status, 400, what)
+        assert.deepEqual(JSON.parse(answer.body), JSON.parse(refused), what)
+        assert.equal(answer.headers.get('access-control-allow-origin'), '*', what)
+      }
+      assert.equal((await get(MANY, '192.0.2.81', asking(Array(1000).fill(TIP)))).status, 200, '1,000, repeats among them')
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'the headers of many heights: the one statement reads rows in proportion to the heights asked'() {
+    const statement = readFileSync('src/storage.rs', 'utf8').match(/const SQL_ACTIVE_HEADERS_AT: &str =\s*"([^"]+)";/)
+    assert(statement, 'src/storage.rs names the statement')
+    const {mf} = await start({budgets: PLENTY})
+    try {
+      const db = await hold(mf, 5000)
+      const read = {}
+      for (const n of [1, 10, 1000]) {
+        const {results, meta} = await db.prepare(statement[1]).bind(JSON.stringify(Array.from({length: n}, (_, i) => i * 5))).all()
+        assert.equal(results.length, n)
+        read[n] = meta.rows_read
+      }
+      console.log('worker_budgets: rows read for 1, 10 and 1,000 heights of 5,001 held: ' + JSON.stringify(read))
+      for (const n of [1, 10, 1000]) assert(read[n] >= n && read[n] <= 3 * n + 3, `${read[n]} rows for ${n} heights`)
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'the headers of many heights: a call counts once, against the budget a single read counts against'() {
+    const {mf, get, logged} = await start({budgets: {...PLENTY, CALLER_BUDGET: 3, SHARED_BUDGET: 3, BULK_BUDGET: 1, READ_THROUGH_BUDGET: 1}, others: [BOUND]})
+    const heights = Array.from({length: 1000}, (_, i) => i)
+    const single = `/findHeaderHexForHeight?height=${TIP}`
+    try {
+      await hold(mf, 1100)
+      await earlyInTheMinute()
+      const from = address => (path, init) => get(path, address, init)
+      const bound = (path, init) => unaddressed(mf, path, init)
+      for (const [ask, who] of [[from('192.0.2.82'), 'a caller'], [bound, 'the calls with no address']]) {
+        for (let i = 0; i < 3; i++) {
+          const answer = await ask(MANY, asking(heights))
+          assert.equal(answer.status, 200, `${who}, call ${i + 1} of 3`)
+          assert.equal(JSON.parse(answer.body).value.length, 1000)
+        }
+        past(await ask(MANY, asking(heights)), who)
+        past(await ask(single), `${who}: the single read draws on the same budget`)
+      }
+      for (let i = 0; i < 3; i++) assert.equal((await get(single, '192.0.2.83')).status, 200)
+      past(await get(MANY, '192.0.2.83', asking([TIP])), 'three single reads spend it the same')
+      const said = await logged(5)
+      assert.equal(said.length, 5)
+      for (const line of said) assert.match(line, /budget (CALLER|SHARED)_BUDGET: past its limit, class read/)
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'the headers of many heights: a height the edge holds is answered from it, a longer call from the store'() {
+    const {mf, get} = await start({budgets: PLENTY, vars: {HEADER_EDGE_DEPTH: '400'}})
+    try {
+      const db = await hold(mf, 1100)
+      await db.batch([
+        db.prepare('UPDATE headers SET is_chain_tip = 0 WHERE height = ?').bind(TIP),
+        db.prepare('UPDATE headers SET is_chain_tip = 1 WHERE height = 1100'),
+      ])
+      const kept = await get('/findHeaderHexForHeight?height=7', '192.0.2.84')
+      assert.equal(kept.headers.get('cache-control'), 'public, max-age=86400', 'a settled height is kept')
+      const hex = frame(JSON.parse(kept.body).value)
+      // The store no longer serves it: what answers now is the edge's copy.
+      await db.prepare('UPDATE headers SET is_active = 0 WHERE height = 7').run()
+      const many = async heights => JSON.parse((await get(MANY, '192.0.2.84', asking(heights))).body).value
+      assert.deepEqual(await many([7]), [{height: 7, hex}])
+      const mixed = await many([8, 7, 6])
+      assert.deepEqual(mixed.map(v => v.height), [6, 7, 8])
+      assert.equal(mixed[1].hex, hex)
+      const upTo = n => Array.from({length: n}, (_, i) => i)
+      assert.equal((await many(upTo(36))).length, 36, 'at most 36 heights: the edge is asked')
+      assert.equal((await many([...upTo(36), 7, 7])).length, 36, 'repeats count once')
+      assert.equal((await many(upTo(37))).length, 36, 'more: the store answers for them all')
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'the headers of many heights: heights just above the tip are read through once for the call'() {
+    const T = REAL_TIP
+    const {mf, get, out, asked, many, landed} = await startReal(
+      {...PLENTY, CALLER_BUDGET: 3, READ_THROUGH_BUDGET: 1}, new Set([1, 2, 3, 4, 5].map(n => T + n)))
+    try {
+      await earlyInTheMinute()
+      const caller = '192.0.2.86'
+      await many(caller, [T + 5, T, T + 1], [T, T + 1, T + 5], 'the tip, one and five above it')
+      assert.deepEqual(asked, [1, 2, 3, 4, 5].map(n => T + n), 'one read-through: each height above the tip asked for once')
+      await landed(T + 5)
+      out.length = 0
+      await many(caller, [T + 5, T, T + 1], [T, T + 1, T + 5], 'the same heights again')
+      await many(caller, [T, T + 5 + 7], [T], 'a height past the bound')
+      assert.deepEqual(out, [], 'neither asks a courier')
+      past(await get(MANY, caller, asking([T])), 'three calls were three counts')
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'the headers of many heights: past the read-through budget a height above the tip is absent, the call answered'() {
+    const T = REAL_TIP
+    const holds = new Set()
+    const {mf, get, out, many, logged} = await startReal({...PLENTY, CALLER_BUDGET: 3, READ_THROUGH_BUDGET: 1}, holds)
+    try {
+      await earlyInTheMinute()
+      const caller = '192.0.2.87'
+      assert.equal((await get(`/findHeaderHexForHeight?height=${T + 1}`, caller)).status, 404, 'the allowance of one, spent by the single route')
+      holds.add(T + 1)
+      out.length = 0
+      await many(caller, [T, T + 1], [T], 'past the budget')
+      assert.deepEqual(out, [], 'no courier is asked')
+      const said = await logged(1)
+      assert.equal(said.length, 1, 'the call drew on the read-through budget')
+      assert.match(said[0], /budget READ_THROUGH_BUDGET: past its limit, class read-through/)
+      await many(caller, [T], [T], 'the third call')
+      past(await get(MANY, caller, asking([T])), 'one count a call')
+      await many('192.0.2.88', [T, T + 1], [T, T + 1], 'another caller has its own allowance')
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'the headers of many heights: a height past the bound causes no read-through, one no courier holds is absent'() {
+    const T = REAL_TIP
+    const holds = new Set()
+    const {mf, get, out, asked, many, logged} = await startReal({...PLENTY, CALLER_BUDGET: 3, READ_THROUGH_BUDGET: 1}, holds)
+    try {
+      await earlyInTheMinute()
+      const caller = '192.0.2.89'
+      await many(caller, [T, T + 7], [T], 'seven above the tip')
+      await many(caller, [T, T - 1, T + 1000], [T - 1, T], 'far above it')
+      assert.deepEqual(out, [], 'no courier is asked')
+      await many(caller, [T, T + 2, T + 7], [T], 'no courier holds it')
+      assert.deepEqual([...new Set(asked)], [T + 1], 'asked from the tip on, to the first height no courier holds')
+      past(await get(MANY, caller, asking([T])), 'one count a call')
+      // The highest height inside the bound sets how far it reads; what the
+      // couriers hold below it is answered.
+      asked.length = 0
+      holds.add(T + 1)
+      await many('192.0.2.90', [T + 7, T + 6, T + 1], [T + 1], 'the first is held, the sixth is not')
+      assert.deepEqual([...new Set(asked)], [T + 1, T + 2])
+      assert.equal((await logged(1)).length, 1, 'the caller budget alone refused a call')
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async "a caller from another zone's Worker is counted by its zone, on every budget of a caller"() {
+    const {mf, get} = await start({budgets: {...PLENTY, CALLER_BUDGET: 3, BULK_BUDGET: 1, READ_THROUGH_BUDGET: 1}})
+    const from = (zone, path = '/currentHeight', init = {}) => get(path, WORKERS, {...init, headers: {'CF-Worker': zone}})
+    try {
+      await earlyInTheMinute()
+      for (let i = 0; i < 3; i++) assert.equal((await from('one.example')).status, 200)
+      past(await from('one.example'), 'one zone')
+      past(await from('One.Example'), 'the same zone, whatever the case')
+      assert.equal((await from('two.example')).status, 200, 'another zone has its own')
+      // What is no host name is counted by the address, all together.
+      for (const zone of ['no host', 'under_score.example', 'a'.repeat(254)]) assert.equal((await from(zone)).status, 200)
+      past(await get('/currentHeight', WORKERS), 'by the address')
+
+      const range = '/getHeaders?height=0&count=101'
+      assert.equal((await from('three.example', range)).status, 200)
+      past(await from('three.example', range), 'ranges')
+      assert.equal((await from('four.example', range)).status, 200)
+      const above = `/findHeaderHexForHeight?height=${TIP + 1}`
+      assert.equal((await from('five.example', above)).status, 404)
+      past(await from('five.example', above), 'the read-through')
+      assert.equal((await from('six.example', above)).status, 404)
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'the zone is read beside that one address alone'() {
+    const {mf, get} = await start({budgets: {...PLENTY, CALLER_BUDGET: 2, SHARED_BUDGET: 2}, others: [BOUND]})
+    try {
+      await earlyInTheMinute()
+      const headers = zone => ({headers: {'CF-Worker': zone}})
+      for (const address of ['192.0.2.85', '2001:db8:1:4::1', '2a06:98c0:3600::104']) {
+        for (const zone of ['one.example', 'two.example']) assert.equal((await get('/currentHeight', address, headers(zone))).status, 200)
+        past(await get('/currentHeight', address, headers('three.example')), address)
+      }
+      for (const zone of ['one.example', 'two.example']) assert.equal((await unaddressed(mf, '/currentHeight', headers(zone))).status, 200)
+      past(await unaddressed(mf, '/currentHeight', headers('three.example')), 'no address: the shared key')
     } finally {
       await mf.dispose()
     }

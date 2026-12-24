@@ -210,6 +210,7 @@ async fn read_through_and_hand(
     let fetched = read_through(db, regtest(), ladder, tip, height)
         .await
         .unwrap();
+    let answered = fetched.hand && fetched.run.last().is_some_and(|h| h.height == height);
     if fetched.hand {
         hand_over(
             db,
@@ -222,7 +223,7 @@ async fn read_through_and_hand(
         )
         .await;
     }
-    fetched.answer.map(|_| ())
+    answered.then_some(())
 }
 
 /// The 965877 shape on the read-through: the courier asked first refuses, the

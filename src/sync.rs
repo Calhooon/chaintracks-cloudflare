@@ -1512,15 +1512,14 @@ pub(crate) struct Fetched {
     /// `tip + 1 ..` by height through the ladder, up to the height asked or
     /// the height no courier served.
     pub run: Vec<BlockHeader>,
-    /// The header at the height asked, when the whole run passed the node's
-    /// rules on the stored chain (`storage::judge_above`).
-    pub answer: Option<BlockHeader>,
-    /// The run goes to the push's door (`push::hand_over`): it passed, so
-    /// it stands on a stored row and the door's parent walk reads no
-    /// courier; its hold of the lease is the write alone. A run the rules
-    /// could not judge here (it does not stand on the stored tip: the
-    /// network reorged) is not handed, nor one a rule refused: the cron's
-    /// pass and the push land a reorg, and the request reads nothing more.
+    /// The run passed the node's rules on the stored chain
+    /// (`storage::judge_above`): its headers may be answered, and it goes to
+    /// the push's door (`push::hand_over`). It stands on a stored row, so the
+    /// door's parent walk reads no courier; its hold of the lease is the
+    /// write alone. A run the rules could not judge here (it does not stand
+    /// on the stored tip: the network reorged) is not handed, nor one a rule
+    /// refused: the cron's pass and the push land a reorg, and the request
+    /// reads nothing more.
     pub hand: bool,
 }
 
@@ -1563,30 +1562,17 @@ pub(crate) async fn read_through(
     if run.is_empty() {
         return Ok(Fetched::default());
     }
-    let whole = run[run.len() - 1].height == height;
     Ok(match storage::judge_above(db, params, &run).await? {
-        storage::Judged::Passed => Fetched {
-            answer: if whole { run.last().cloned() } else { None },
-            run,
-            hand: true,
-        },
+        storage::Judged::Passed => Fetched { run, hand: true },
         storage::Judged::Unjudged(why) => {
             log!("read-through: {why}; unverified for now, the pass lands it");
-            Fetched {
-                run,
-                answer: None,
-                hand: false,
-            }
+            Fetched { run, hand: false }
         }
         storage::Judged::Refused(e) => {
             // P0-4: a header the node's rules refuse is never stored, and
             // the request answers "unable to verify", never an error page.
             log!("read-through: refused: {e:?}");
-            Fetched {
-                run,
-                answer: None,
-                hand: false,
-            }
+            Fetched { run, hand: false }
         }
     })
 }

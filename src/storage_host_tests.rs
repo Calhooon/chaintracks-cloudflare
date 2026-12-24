@@ -1414,3 +1414,45 @@ async fn a_range_is_a_linked_run_from_its_start_and_never_carries_a_hole() {
         .unwrap();
     assert_eq!(served.hash, twin.hash, "the row the height routes serve");
 }
+
+// ─── One call for the headers of many heights ───────────────────────────────
+
+/// The one read answers what the height routes serve: the newest of two
+/// active rows, nothing for a height the active chain lacks, and nothing
+/// above the re-validated height while the store is re-validated.
+#[tokio::test]
+async fn the_headers_of_many_heights_are_those_the_height_routes_serve() {
+    let db = SqliteDb::migrated();
+    let (x, y, a) = chain_to_a(&db).await;
+    let twin = header(H, "a twin", &y.hash);
+    land(&db, &twin, true);
+    let ask = async |heights: &[u32]| -> Vec<String> {
+        let heights = heights.iter().copied().collect();
+        crate::storage::find_headers_for_heights(&db, &heights)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|h| h.hash)
+            .collect()
+    };
+    let sync = |set: &str| {
+        db.conn()
+            .execute(&format!("UPDATE sync_state SET {set} WHERE id = 1"), [])
+            .unwrap()
+    };
+    let all = [H + 1, H, H - 1, H - 2];
+    sync("validation_complete = 1");
+    assert_ne!(a.hash, twin.hash);
+    assert_eq!(
+        ask(&all).await,
+        [x.hash.clone(), y.hash.clone(), twin.hash.clone()]
+    );
+    assert!(ask(&[H + 1]).await.is_empty());
+    sync(&format!(
+        "validation_complete = 0, validated_height = {}",
+        H - 1
+    ));
+    assert_eq!(ask(&all).await, [x.hash.clone(), y.hash.clone()]);
+    sync("validated_height = NULL");
+    assert!(ask(&all).await.is_empty());
+}

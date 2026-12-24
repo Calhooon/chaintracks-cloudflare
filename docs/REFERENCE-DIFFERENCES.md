@@ -50,6 +50,11 @@ The reference has none of these; a reference client never asks for them.
   the streams `/tip/stream`, `/reorg/stream`); the chain-event feed
   (`/events`, `/events/stream`; [CHAIN-EVENTS.md](CHAIN-EVENTS.md)); the bulk
   files under `/headers/`; the operator's `/admin/` routes (token gated).
+
+| a route of this service's own | what it answers | its bound | how it is counted |
+|---|---|---|---|
+| `POST /findHeaderHexForHeights`, body `{"heights":[...]}` | `{"status":"success","value":[{"height":...,"hex":"..."}]}`, ascending: the 80-byte header of each height the best chain holds, and no element for a height it does not hold | 1 to 1,000 heights and 65,536 bytes a body, else 400 `ERR_INVALID_HEIGHTS`; heights at most 6 above the tip are read through once for the call, up to the highest of them | once a call, as one `/findHeaderHexForHeight`; the read-through once on `READ_THROUGH_BUDGET`, past which those heights are absent and the call is answered ([BUDGET.md](BUDGET.md), "The request budgets") |
+
 - The v2 range path keeps its own parameters ([RANGES.md](RANGES.md)): a
   count above 10,000 is answered as 10,000; a missing or non-numeric height,
   or a count that is missing, non-numeric or below 1, is 400
