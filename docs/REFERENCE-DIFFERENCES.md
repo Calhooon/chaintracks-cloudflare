@@ -31,7 +31,7 @@ new row, named in the changelog.
 | `/findHeaderHexForBlockHash`, what it finds | a header of the live store only | the active header with that hash, at any height | every height is served from the one store |
 | `/findHeaderHexForHeight` just above the tip | what the store holds | up to 6 heights above the served tip, the header fetched from the couriers and checked by the node's rules before it is served | a proof of a block mined in the last minute is answered |
 | `/getPresentHeight` | from the toolbox's services | the larger of the served tip and the highest tip the couriers answered on the last tick; no outbound call | a reader's request never becomes a request to another service |
-| request limits | a rate limit per minute (429) and a cap on concurrent requests | each request bounded in statements and rows ([BUDGET.md](BUDGET.md)) | a request's cost is its own reads |
+| request limits | a rate limit per client address and minute, counted inside the service at an operator's setting (3,000 by default), answered 429 `ERR_RATE_LIMIT` with the seconds left in `Retry-After`; a cap on concurrent requests | the same figure, status, code and words, counted by address (an IPv6 address by its /64) on the platform's rate limiting binding, per Cloudflare location and approximate, with `Retry-After: 60`; a second budget for ranges, streams and bulk files, one for the read-through above the tip and one for calls with no address ([BUDGET.md](BUDGET.md), "The request budgets"); each request bounded in statements and rows | a Worker runs as many instances, so the count is the platform's; a request's cost is its own reads |
 
 ## Members and routes that are this service's own
 

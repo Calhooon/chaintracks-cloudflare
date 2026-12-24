@@ -10,6 +10,6 @@
     "seed": "npx wrangler d1 execute rust-chaintracks --file=./seed/bootstrap.sql"
   },
   "devDependencies": {
-    "wrangler": "^3"
+    "wrangler": "^4.36.0"
   }
 }
