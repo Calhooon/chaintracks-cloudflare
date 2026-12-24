@@ -88,7 +88,7 @@ const checks = {
     for (let i = 0; i < 3; i++) await served('/currentHeight', 200)
     await served(`/getHeaders?height=${FIRST}&count=101`, 200) // two budgets
     await served(`/findHeaderHexForHeight?height=${TIP + 1}`, 404) // no courier holds it yet
-    quiet(await linesTo('read-through: couriers:', from), 'six counts answered')
+    quiet(await linesTo('read-through: couriers:', from), 'seven counts answered')
   },
 
   async 'a hand-off to a subscriber that answers writes no line for its sends'() {

@@ -543,7 +543,7 @@ impl crate::push::Clock for WorkerClock {
     }
 
     async fn sleep(&self, ms: u64) {
-        worker::Delay::from(std::time::Duration::from_millis(ms)).await
+        crate::timeout::Timeout::after_ms(ms).await
     }
 }
 

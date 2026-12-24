@@ -1,5 +1,9 @@
 # Changelog
 
+## [0.8.2] - 2026-12-24
+
+A budget's count, and a send of a read-through's hand-off, that answers within its time limit writes nothing to the log.
+
 ## [0.8.1] - 2026-12-24
 
 Request budgets by caller, on the platform's rate limiting bindings ([docs/BUDGET.md](docs/BUDGET.md), "The request budgets"). No migration is added (the last is `0015_writer_lease.sql`); `wrangler.toml` gains four `[[ratelimits]]` bindings, which a deploy copies into its own configuration, each with a namespace id of its own:

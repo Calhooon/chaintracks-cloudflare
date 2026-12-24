@@ -91,6 +91,7 @@ mod storage;
 #[cfg(test)]
 mod storage_host_tests;
 mod sync;
+mod timeout;
 mod tip_stream;
 mod types;
 mod woc;

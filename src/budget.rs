@@ -11,10 +11,11 @@
 use std::cell::RefCell;
 use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr};
-use std::time::Duration;
 
 use futures_util::future::{select, Either};
-use worker::{Delay, Env};
+use worker::Env;
+
+use crate::timeout::Timeout;
 
 /// One budget per caller address, for every route open to anyone.
 pub const CALLER: &str = "CALLER_BUDGET";
@@ -198,7 +199,7 @@ async fn count(env: &Env, budget: &'static str, key: String) -> Count {
         return unbound(budget);
     };
     let answer = std::pin::pin!(binding.limit(key));
-    let end = std::pin::pin!(Delay::from(Duration::from_millis(ANSWER_MS)));
+    let end = std::pin::pin!(Timeout::after_ms(ANSWER_MS));
     // The error's own text is not logged: it can repeat the key.
     match select(answer, end).await {
         Either::Left((Ok(outcome), _)) if outcome.success => Count::Within,
