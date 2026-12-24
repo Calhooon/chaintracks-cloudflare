@@ -19,9 +19,10 @@ CHAIN = "main"
 # live in `couriers.rs`; these make them visible and overridable per deploy.
 ARCADE_URL = "https://arcade-v2-us-1.bsvblockchain.tech"
 BITAILS_URL = "https://api.bitails.io"
-# Optional: base URL of an upstream chaintracks instance used for fast
-# catch-up (bulk getHeaders). Leave empty to sync directly from WhatsOnChain.
-UPSTREAM_CHAINTRACKS_URL = "https://api.calhouninfra.com"
+# Optional: base URL of a peer chaintracks instance used for fast catch-up
+# (bulk getHeaders). A deploy sets its own peer, or leaves this empty to sync
+# directly from the couriers.
+UPSTREAM_CHAINTRACKS_URL = ""
 # bsv-low W2-P4 (2026-09-02): comma-separated POST targets told `{"height"}`
 # after every synced tip (bearer secret TIP_WEBHOOK_TOKEN). Each entry is
 # `[BINDING=]URL`: a Worker on THIS account must be reached through the named
