@@ -14,6 +14,10 @@ fn class(get: bool, target: &str) -> Option<Class> {
     Class::of(get, url.path(), &url)
 }
 
+fn key_of(address: Option<&str>) -> Option<String> {
+    address.and_then(|address| caller_key(address, None))
+}
+
 fn draw(budget: &'static str, key: &str) -> Draw {
     Draw {
         budget,
@@ -110,10 +114,44 @@ fn a_caller_is_counted_by_its_ipv4_address_or_its_ipv6_64() {
         // an IPv4 address written as IPv6 is the IPv4 caller
         ("::ffff:192.0.2.7", V4),
     ] {
-        assert_eq!(caller_key(address).as_deref(), Some(key), "{address}");
+        assert_eq!(caller_key(address, None).as_deref(), Some(key), "{address}");
     }
     for address in ["", "unknown", "192.0.2.7, 192.0.2.8", "192.0.2.7:443"] {
-        assert_eq!(caller_key(address), None, "{address:?}");
+        assert_eq!(caller_key(address, None), None, "{address:?}");
+    }
+}
+
+/// The zone's name counts beside the one address the platform gives a
+/// Worker's request to another zone, and beside no other.
+#[test]
+fn a_caller_from_another_zones_worker_is_counted_by_its_zone() {
+    let workers = "2a06:98c0:3600::103";
+    let long = "a".repeat(253);
+    for (zone, key) in [
+        ("one.example", "one.example"),
+        ("One.EXAMPLE", "one.example"),
+        ("xn--bcher-kva.example", "xn--bcher-kva.example"),
+        (long.as_str(), long.as_str()),
+    ] {
+        assert_eq!(caller_key(workers, Some(zone)).as_deref(), Some(key));
+    }
+    let by_address = Some("2a06:98c0:3600::/64");
+    assert_eq!(caller_key(workers, None).as_deref(), by_address);
+    let longer = "a".repeat(254);
+    for zone in ["", "no host", "a,b.example", "b\u{fc}cher.example", &longer] {
+        assert_eq!(
+            caller_key(workers, Some(zone)).as_deref(),
+            by_address,
+            "{zone:?}"
+        );
+    }
+    let zone = Some("one.example");
+    for address in [V4, "2001:db8:1:2::9", "2a06:98c0:3600::104", "unknown", ""] {
+        assert_eq!(
+            caller_key(address, zone),
+            caller_key(address, None),
+            "{address:?}"
+        );
     }
 }
 
@@ -134,7 +172,7 @@ fn a_call_with_no_address_draws_on_the_one_shared_budget() {
     for class in [Class::Read, Class::Range, Class::Stream, Class::File] {
         for address in [None, Some("unknown")] {
             assert_eq!(
-                draws(class, address),
+                draws(class, key_of(address).as_deref()),
                 [draw(SHARED, ALL)],
                 "{class:?} {address:?}"
             );
@@ -152,7 +190,7 @@ fn the_read_through_draws_on_its_callers_own_allowance() {
         (Some("unknown"), ALL),
     ] {
         assert_eq!(
-            draws(Class::ReadThrough, address),
+            draws(Class::ReadThrough, key_of(address).as_deref()),
             [draw(READ_THROUGH, key)],
             "{address:?}"
         );

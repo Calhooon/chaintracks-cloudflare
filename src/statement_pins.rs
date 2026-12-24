@@ -613,6 +613,18 @@ fn the_issue31_statements_are_the_new_literals() {
     }
 }
 
+/// 0.8.3, storage.rs: the served headers at the heights of one call.
+pub(crate) const V083_ACTIVE_HEADERS_AT: &str = "SELECT h.header_id, h.previous_header_id, h.previous_hash, h.height, h.is_active, h.is_chain_tip, h.hash, h.chain_work, h.version, h.merkle_root, h.time, h.bits, h.nonce FROM sync_state s LEFT JOIN headers h ON h.is_active = 1 AND h.height IN (SELECT value FROM json_each(?1)) AND (s.validation_complete = 1 OR h.height <= s.validated_height) WHERE s.id = 1";
+
+/// The 0.8.3 statement is the literal above.
+#[test]
+fn the_v083_statement_is_the_new_literal() {
+    assert_eq!(
+        crate::storage::SQL_ACTIVE_HEADERS_AT,
+        V083_ACTIVE_HEADERS_AT
+    );
+}
+
 /// #34, sync.rs: the milliseconds left of the writer lease, as its owner.
 pub(crate) const ISSUE34_LEASE_LEFT: &str = "SELECT (lease_until + 1) * 1000 - CAST((julianday('now') - 2440587.5) * 86400000.0 AS INTEGER) AS left_ms FROM sync_state WHERE id = 1 AND lease_owner = ?1";
 

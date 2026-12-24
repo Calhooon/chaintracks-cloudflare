@@ -1,7 +1,7 @@
 # chaintracks-cloudflare
 
 A BSV block-header service on Cloudflare Workers, with D1 header storage, R2
-bulk export and a Durable Object for tip-stream ingestion. **0.8.2** is the
+bulk export and a Durable Object for tip-stream ingestion. **0.8.3** is the
 version in [Cargo.toml](Cargo.toml); the crate is `bsv-chaintracks-cloudflare`
 and its library keeps the name `rust_chaintracks`. The header frame, compact
 target, proof-of-work check, chain work and the difficulty rule come from
@@ -30,7 +30,13 @@ reconnect behavior; [docs/SPLITS.md](docs/SPLITS.md) defines the version-2
 queries (`/findHeaderHexForHeight`, `/isValidRootForHeight` and the
 `/chaintracks/v2` and `/v2` views), bulk sync, link checks and controlled
 repair routes under `/admin/`. It does not require clients to poll the whole
-chain. [docs/RANGES.md](docs/RANGES.md) is the contract of the range routes
+chain. `POST /findHeaderHexForHeights` with `{"heights":[...]}`, 1 to 1,000
+heights in any order, answers `{"status":"success","value":[{"height":...,"hex":"..."}]}`:
+the 80-byte header of each height the best chain holds, once each, ascending,
+and nothing for a height it does not hold. One call counts once, as one
+`/findHeaderHexForHeight` does. A body of another shape, of no height, of more
+than 1,000 or longer than 65,536 bytes is 400 `ERR_INVALID_HEIGHTS`.
+[docs/RANGES.md](docs/RANGES.md) is the contract of the range routes
 (`/getHeaders`, `/v2/headers`) a consumer copies the chain through. `/getInfo` carries `rungTips`, each configured courier's latest tip.
 
 ## Freshness on `/getInfo`
@@ -173,7 +179,9 @@ The deploy's `[vars]` and secrets that shape the feed and the header routes
 | `READ_THROUGH_BUDGET` | rate limiting binding | as above | read-throughs above the tip a minute for one caller address, the calls that carry none together (300) |
 | `SHARED_BUDGET` | rate limiting binding | as above | calls a minute that carry no caller address, all together (6,000) |
 
-The four budgets, their keys and the 429 past one are
+A caller at the address Cloudflare gives every Worker's request to another zone
+is counted by its zone's name (`CF-Worker`) in place of that address. The four
+budgets, their keys and the 429 past one are
 [docs/BUDGET.md](docs/BUDGET.md), "The request budgets". The bindings are read
 by Wrangler 4.36 or later.
 

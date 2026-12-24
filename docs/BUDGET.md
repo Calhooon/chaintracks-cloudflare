@@ -51,7 +51,8 @@ stream or an object per reader.
 | `/currentHeight`, `/findChainTipHashHex`, `/findChainTipHeaderHex`, `/v2/tip` | 2 statements (3 while re-validation is below the tip) | a request to another service |
 | `/getPresentHeight` | 3 statements; no outbound call | a request to another service |
 | `/findHeaderHexForHeight`, `/v2/header/height/<h>`, `/isValidRootForHeight`, `/findHeaderHexForBlockHash`, `/v2/header/hash/<hash>` | 2 statements of one row each | more than one row read for one header |
-| the same, for a height at most `GRACE_BLOCKS` (6) above the tip | for one request: courier reads for the heights from the tip to the one asked, at most `GRACE_BLOCKS` (6); the write handed off after the answer, inside `HAND_OVER_BUDGET_MS` (20 s) | a read-through for a height further from the tip |
+| `POST /findHeaderHexForHeights`, 1 to `HEIGHTS_CAP` (1,000) heights | 1 statement (`SQL_ACTIVE_HEADERS_AT`), one seek of the active-height index a distinct height; at most `HEIGHTS_AT_EDGE` (36) reads of the edge where it is on, none for a call of more distinct heights; a body of at most `HEIGHTS_BODY` (65,536) bytes; no outbound call | a statement a height, or a read-through |
+| one header, for a height at most `GRACE_BLOCKS` (6) above the tip | for one request: courier reads for the heights from the tip to the one asked, at most `GRACE_BLOCKS` (6); the write handed off after the answer, inside `HAND_OVER_BUDGET_MS` (20 s) | a read-through for a height further from the tip |
 | `/getHeaders`, `/v2/headers` | 2 statements, at most 10,000 rows ([RANGES.md](RANGES.md)) | a range above the cap |
 | `/events` | one page of at most `PAGE_SIZE` (100) events | a page with a hole ([CHAIN-EVENTS.md](CHAIN-EVENTS.md)) |
 | `/headers/*` | one R2 read; no D1 statement | a D1 read |
@@ -81,6 +82,16 @@ example configuration sets it.
 - **The caller's address** is `CF-Connecting-IP` as the platform gives it: an
   IPv4 address itself, an IPv6 address by its /64. A value that is no address
   counts as none.
+- **A caller from another zone's Worker** is counted, on each budget above that
+  counts by the caller's address, by its zone's name. The platform gives every
+  such request the one address `2a06:98c0:3600::103` and names the zone in
+  `CF-Worker`
+  ([HTTP headers](https://developers.cloudflare.com/fundamentals/reference/http-headers/)).
+  The name is read in lower case, at most 253 letters, digits, hyphens and
+  dots; any other value counts by the address. The header is read beside that
+  address alone.
+- **One call for many heights** (`POST /findHeaderHexForHeights`) counts once,
+  on the budget one `/findHeaderHexForHeight` of that caller counts on.
 - **Past a budget** a caller is answered 429 with `Retry-After: 60` and
   `{"status":"error","code":"ERR_RATE_LIMIT","description":"The request rate limit has been exceeded."}`,
   on every route, and one warning in the log names the budget and the kind of

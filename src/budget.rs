@@ -17,11 +17,11 @@ use worker::Env;
 
 use crate::timeout::Timeout;
 
-/// One budget per caller address, for every route open to anyone.
+/// One budget per caller, for every route open to anyone.
 pub const CALLER: &str = "CALLER_BUDGET";
-/// A second budget per caller address, for ranges, streams and bulk files.
+/// A second budget per caller, for ranges, streams and bulk files.
 pub const BULK: &str = "BULK_BUDGET";
-/// A budget per caller address for the read-through above the tip; the calls
+/// A budget per caller for the read-through above the tip; the calls
 /// that carry no address draw on one key of it, [`ALL`].
 pub const READ_THROUGH: &str = "READ_THROUGH_BUDGET";
 /// One budget for all the calls that carry no caller address.
@@ -120,10 +120,22 @@ impl Class {
     }
 }
 
+/// The address the platform reports for every Worker's request to another
+/// zone (Cloudflare's "HTTP headers" page, `CF-Connecting-IP` in Worker
+/// subrequests).
+const WORKERS: Ipv6Addr = Ipv6Addr::new(0x2a06, 0x98c0, 0x3600, 0, 0, 0, 0, 0x103);
+
 /// The key a caller is counted by: an IPv4 address itself, an IPv6 address by
-/// its /64 (one subscriber's network). `None` where the text is no address.
-pub fn caller_key(address: &str) -> Option<String> {
+/// its /64 (one subscriber's network), and a caller at [`WORKERS`] by the zone
+/// `CF-Worker` names, which the platform sets on such a request. The zone is
+/// read beside that address alone. `None` where the text is no address.
+pub fn caller_key(address: &str, zone: Option<&str>) -> Option<String> {
     let ip: IpAddr = address.trim().parse().ok()?;
+    if ip == IpAddr::V6(WORKERS) {
+        if let Some(name) = zone.and_then(host_name) {
+            return Some(name);
+        }
+    }
     Some(match ip.to_canonical() {
         IpAddr::V4(v4) => v4.to_string(),
         IpAddr::V6(v6) => {
@@ -133,16 +145,25 @@ pub fn caller_key(address: &str) -> Option<String> {
     })
 }
 
-/// The budgets a request draws on, in the order they are asked. A call with
-/// no caller address (a service binding's) draws on [`SHARED`] alone, and its
-/// read-through on the one key such calls have there.
-pub fn draws(class: Class, address: Option<&str>) -> Vec<Draw> {
+/// A host name in lower case: 1 to 253 letters, digits, hyphens and dots.
+fn host_name(text: &str) -> Option<String> {
+    let named = (1..=253).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.');
+    named.then(|| text.to_ascii_lowercase())
+}
+
+/// The budgets a request draws on, in the order they are asked, by its
+/// caller's key ([`caller_key`]). A call with none (a service binding's)
+/// draws on [`SHARED`] alone, and its read-through on the one key such calls
+/// have there.
+pub fn draws(class: Class, caller: Option<&str>) -> Vec<Draw> {
     let draw = |budget, key: &str| Draw {
         budget,
         key: key.to_string(),
     };
-    let key = address.and_then(caller_key);
-    match (class, key.as_deref()) {
+    match (class, caller) {
         (Class::ReadThrough, key) => vec![draw(READ_THROUGH, key.unwrap_or(ALL))],
         (_, None) => vec![draw(SHARED, ALL)],
         (Class::Read, Some(key)) => vec![draw(CALLER, key)],
@@ -182,9 +203,9 @@ where
 }
 
 /// [`within`] on the deploy's bindings and the Worker's log.
-pub async fn admits(env: &Env, class: Class, address: Option<&str>) -> bool {
+pub async fn admits(env: &Env, class: Class, caller: Option<&str>) -> bool {
     within(
-        draws(class, address),
+        draws(class, caller),
         class,
         |budget, key| count(env, budget, key),
         |line| {
