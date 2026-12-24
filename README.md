@@ -34,8 +34,11 @@ chain. `POST /findHeaderHexForHeights` with `{"heights":[...]}`, 1 to 1,000
 heights in any order, answers `{"status":"success","value":[{"height":...,"hex":"..."}]}`:
 the 80-byte header of each height the best chain holds, once each, ascending,
 and nothing for a height it does not hold. One call counts once, as one
-`/findHeaderHexForHeight` does. A body of another shape, of no height, of more
-than 1,000 or longer than 65,536 bytes is 400 `ERR_INVALID_HEIGHTS`.
+`/findHeaderHexForHeight` does. Heights at most 6 above the tip are read through
+once for the call, on `READ_THROUGH_BUDGET`; past that budget, or where no
+courier holds the header, such a height is absent and the call is answered. A
+body of another shape, of no height, of more than 1,000 or longer than 65,536
+bytes is 400 `ERR_INVALID_HEIGHTS`.
 [docs/RANGES.md](docs/RANGES.md) is the contract of the range routes
 (`/getHeaders`, `/v2/headers`) a consumer copies the chain through. `/getInfo` carries `rungTips`, each configured courier's latest tip.
 

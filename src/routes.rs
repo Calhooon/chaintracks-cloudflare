@@ -4,6 +4,8 @@
 //! All responses wrapped in `{status: "success", value: T}` to match
 //! the format expected by rust-wallet-infra and rust-overlay consumers.
 
+use std::collections::BTreeSet;
+
 use futures_util::{future::join_all, StreamExt};
 use worker::*;
 
@@ -195,7 +197,8 @@ pub async fn handle_request(mut req: Request, env: &Env, ctx: &Context) -> Resul
         }
         (Method::Post, HEIGHTS_PATH) => {
             let body = body_within(&mut req, HEIGHTS_BODY).await;
-            find_header_hex_for_heights(&db, env, &req.url()?, body.as_deref()).await
+            let url = req.url()?;
+            find_header_hex_for_heights(&db, env, ctx, &chain, caller, &url, body.as_deref()).await
         }
         (Method::Get, "/findHeaderHexForBlockHash") => {
             let url = req.url()?;
@@ -392,7 +395,7 @@ async fn find_header_hex_for_height(
         return crate::edge::answer(edge, &key, response, settled, tags, None).await;
     }
     // Fresh-block grace: verified read-through from the ladder (tip+1..=tip+6).
-    match ensure_fresh_header(db, env, ctx, chain, caller, height).await? {
+    match fresh_header(db, env, ctx, chain, caller, height).await? {
         Fresh::Held(h) => {
             let response = wrap_success(PublicBlockHeader::from(*h))?;
             crate::edge::answer(edge, &key, response, false, String::new(), None).await
@@ -434,7 +437,7 @@ async fn body_within(req: &mut Request, max: usize) -> Option<Vec<u8>> {
 /// The heights of `{"heights":[...]}`, each once, ascending: 1 to
 /// [`HEIGHTS_CAP`] non-negative integers in any order. A height past
 /// `MAX_HEIGHT` is one no chain holds, so it is left out.
-pub(crate) fn asked_heights(body: &[u8]) -> Option<std::collections::BTreeSet<u32>> {
+pub(crate) fn asked_heights(body: &[u8]) -> Option<BTreeSet<u32>> {
     let body: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(body).ok()?;
     let heights = body.get("heights")?.as_array()?;
     if heights.is_empty() || heights.len() > HEIGHTS_CAP {
@@ -465,9 +468,18 @@ async fn kept_header(edge: crate::edge::Edge, origin: &str, height: u32) -> Opti
 /// The headers of the heights asked that the best chain holds, ascending. The
 /// edge keeps settled heights alone, deeper than any reorg the service
 /// journals, so its copies and the store's one read are one view of the chain.
+///
+/// Where heights are asked above every one held, those at most
+/// [`GRACE_BLOCKS`] above the tip are read through once for the call, as the
+/// single route reads one, up to the highest. The answer is then the store's
+/// one read made after it, and the judged headers that stand on that read. A
+/// height the read-through does not give is absent, never the call's refusal.
 async fn find_header_hex_for_heights(
     db: &worker::D1Database,
     env: &Env,
+    ctx: &Context,
+    chain: &Chain,
+    caller: Option<&str>,
     url: &url::Url,
     body: Option<&[u8]>,
 ) -> Result<Response> {
@@ -485,7 +497,27 @@ async fn find_header_hex_for_heights(
         }
     }
     if !heights.is_empty() {
-        held.extend(storage::find_headers_for_heights(db, &heights).await?);
+        let mut stored = storage::find_headers_for_heights(db, &heights).await?;
+        let highest = held.iter().chain(&stored).map(|h| h.height).max();
+        let above: BTreeSet<u32> = heights
+            .iter()
+            .copied()
+            .filter(|h| Some(*h) > highest)
+            .collect();
+        if !above.is_empty() {
+            match ensure_fresh_header(db, env, ctx, chain, caller, &above).await {
+                Ok(Fresh::Held(run)) => {
+                    let mut around = heights.clone();
+                    around.extend(run.iter().flat_map(|h| [h.height - 1, h.height]));
+                    stored = storage::find_headers_for_heights(db, &around).await?;
+                    stand_on(&mut stored, run);
+                    stored.retain(|h| heights.contains(&h.height));
+                }
+                Ok(Fresh::Unknown | Fresh::PastBudget) => {}
+                Err(e) => worker::console_error!("read-through: not made for this call: {e:?}"),
+            }
+        }
+        held.extend(stored);
     }
     held.sort_by_key(|h| h.height);
     let value: Vec<_> = held
@@ -493,6 +525,27 @@ async fn find_header_hex_for_heights(
         .map(|h| serde_json::json!({"height": h.height, "hex": hex::encode(h.to_bytes())}))
         .collect();
     wrap_success(value)
+}
+
+/// Add to `stored`, one read of the store at the heights of `run` and the one
+/// below it, the headers of `run` it does not hold yet: all of them stand on
+/// that read, or none is added (the chain moved since `run` was judged).
+fn stand_on(stored: &mut Vec<BlockHeader>, run: Vec<BlockHeader>) {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let Some(first) = run.first() else { return };
+    let on_parent = stored.iter().any(|s| same(&s.hash, &first.previous_hash));
+    let other = |r: &BlockHeader| {
+        let at = stored.iter().find(|s| s.height == r.height);
+        at.is_some_and(|s| !same(&s.hash, &r.hash))
+    };
+    if !on_parent || run.iter().any(other) {
+        return;
+    }
+    for header in run {
+        if stored.iter().all(|s| s.height != header.height) {
+            stored.push(header);
+        }
+    }
 }
 
 /// The answer to a body [`asked_heights`] refuses.
@@ -569,29 +622,55 @@ async fn served_range(
 const GRACE_BLOCKS: u32 = 6;
 
 /// What the read-through found.
-enum Fresh {
-    Held(Box<BlockHeader>),
+enum Fresh<T> {
+    Held(T),
     /// Outside the grace window, or no courier has it yet.
     Unknown,
     /// Past the read-through's budget: no courier was asked.
     PastBudget,
 }
 
-async fn ensure_fresh_header(
+/// The header at `height`, read through ([`ensure_fresh_header`]).
+async fn fresh_header(
     db: &worker::D1Database,
     env: &Env,
     ctx: &Context,
     chain: &Chain,
     caller: Option<&str>,
     height: u32,
-) -> Result<Fresh> {
+) -> Result<Fresh<Box<BlockHeader>>> {
+    let asked = BTreeSet::from([height]);
+    Ok(
+        match ensure_fresh_header(db, env, ctx, chain, caller, &asked).await? {
+            Fresh::Held(run) => match run.into_iter().find(|h| h.height == height) {
+                Some(header) => Fresh::Held(Box::new(header)),
+                None => Fresh::Unknown,
+            },
+            Fresh::Unknown => Fresh::Unknown,
+            Fresh::PastBudget => Fresh::PastBudget,
+        },
+    )
+}
+
+/// One read-through for the heights asked, up to the highest of them inside
+/// the grace window: the judged headers from the tip's next height on, where
+/// one of them is at a height asked.
+async fn ensure_fresh_header(
+    db: &worker::D1Database,
+    env: &Env,
+    ctx: &Context,
+    chain: &Chain,
+    caller: Option<&str>,
+    heights: &BTreeSet<u32>,
+) -> Result<Fresh<Vec<BlockHeader>>> {
     let tip = match storage::find_chain_tip(db).await? {
         Some(t) => t.height,
         None => return Ok(Fresh::Unknown),
     };
-    if height <= tip || height > tip.saturating_add(GRACE_BLOCKS) {
+    let within = |h: &u32| *h > tip && *h <= tip.saturating_add(GRACE_BLOCKS);
+    let Some(height) = heights.iter().copied().rfind(within) else {
         return Ok(Fresh::Unknown);
-    }
+    };
     // The caller's allowance for this. The tip says whether a height is read
     // through at all, so it is counted here, before any courier is asked.
     if !budget::admits(env, budget::Class::ReadThrough, caller).await {
@@ -631,14 +710,18 @@ async fn ensure_fresh_header(
             );
         });
     }
-    // The answer: the judged header, where the served ceiling reaches it
+    // The answer: the judged headers, where the served ceiling reaches them
     // (P0-4: never above a re-validation in progress).
-    match fetched.answer {
-        Some(h) if storage::served_ceiling(db).await?.admits(height) => {
-            Ok(Fresh::Held(Box::new(h)))
+    let mut run = fetched.run;
+    let asked = |run: &[BlockHeader]| run.iter().any(|h| heights.contains(&h.height));
+    if fetched.hand && asked(&run) {
+        let ceiling = storage::served_ceiling(db).await?;
+        run.retain(|h| ceiling.admits(h.height));
+        if asked(&run) {
+            return Ok(Fresh::Held(run));
         }
-        _ => Ok(Fresh::Unknown),
     }
+    Ok(Fresh::Unknown)
 }
 
 /// #34 (lane/ct-34-b): the asks of a read-through's hand-off after a busy
@@ -816,7 +899,7 @@ async fn is_valid_root_for_height(
         return crate::edge::answer(edge, &key, wrap_success(valid)?, settled, tags, None).await;
     }
     // Fresh-block grace: verified read-through from the ladder (tip+1..=tip+6).
-    match ensure_fresh_header(db, env, ctx, chain, caller, height).await? {
+    match fresh_header(db, env, ctx, chain, caller, height).await? {
         Fresh::Held(h) => {
             let response = wrap_success(h.merkle_root.eq_ignore_ascii_case(&root))?;
             crate::edge::answer(edge, &key, response, false, String::new(), None).await
@@ -937,7 +1020,7 @@ async fn handle_v2(
             let mut settled = crate::edge::settled(tip, height, edge.line());
             if header.is_none() {
                 // Same fresh-block read-through grace as the v1 surface.
-                match ensure_fresh_header(db, env, ctx, chain, caller, height).await? {
+                match fresh_header(db, env, ctx, chain, caller, height).await? {
                     Fresh::Held(h) => {
                         header = Some(*h);
                         settled = false;
@@ -1569,6 +1652,34 @@ async fn event_response_v2(
 
 #[cfg(test)]
 mod tests {
+    /// A read-through's headers join the store's one read where they stand on
+    /// it, and none of them does where that read holds another chain.
+    #[test]
+    fn the_judged_headers_are_answered_on_the_reading_they_stand_on() {
+        let header = |height: u32, hash: &str, previous: &str| super::BlockHeader {
+            height,
+            hash: hash.into(),
+            previous_hash: previous.into(),
+            ..Default::default()
+        };
+        let run = || vec![header(11, "b", "a"), header(12, "c", "b")];
+        let joined = |mut stored: Vec<super::BlockHeader>| -> Vec<String> {
+            super::stand_on(&mut stored, run());
+            stored.into_iter().map(|h| h.hash).collect()
+        };
+        let tip = || header(10, "a", "z");
+        assert_eq!(joined(vec![tip()]), ["a", "b", "c"]);
+        // One of them landed meanwhile, then both.
+        assert_eq!(joined(vec![tip(), header(11, "b", "a")]), ["a", "b", "c"]);
+        let mut landed = vec![tip()];
+        landed.extend(run());
+        assert_eq!(joined(landed), ["a", "b", "c"]);
+        // Another header at the tip, or above it; no header at the tip.
+        assert_eq!(joined(vec![header(10, "x", "z")]), ["x"]);
+        assert_eq!(joined(vec![tip(), header(11, "y", "a")]), ["a", "y"]);
+        assert!(joined(vec![]).is_empty());
+    }
+
     /// The body of one call for many heights: each height once, ascending; a
     /// height past the highest a chain holds is well formed and left out.
     #[test]

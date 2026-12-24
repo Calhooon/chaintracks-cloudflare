@@ -51,8 +51,8 @@ stream or an object per reader.
 | `/currentHeight`, `/findChainTipHashHex`, `/findChainTipHeaderHex`, `/v2/tip` | 2 statements (3 while re-validation is below the tip) | a request to another service |
 | `/getPresentHeight` | 3 statements; no outbound call | a request to another service |
 | `/findHeaderHexForHeight`, `/v2/header/height/<h>`, `/isValidRootForHeight`, `/findHeaderHexForBlockHash`, `/v2/header/hash/<hash>` | 2 statements of one row each | more than one row read for one header |
-| `POST /findHeaderHexForHeights`, 1 to `HEIGHTS_CAP` (1,000) heights | 1 statement (`SQL_ACTIVE_HEADERS_AT`), one seek of the active-height index a distinct height; at most `HEIGHTS_AT_EDGE` (36) reads of the edge where it is on, none for a call of more distinct heights; a body of at most `HEIGHTS_BODY` (65,536) bytes; no outbound call | a statement a height, or a read-through |
-| one header, for a height at most `GRACE_BLOCKS` (6) above the tip | for one request: courier reads for the heights from the tip to the one asked, at most `GRACE_BLOCKS` (6); the write handed off after the answer, inside `HAND_OVER_BUDGET_MS` (20 s) | a read-through for a height further from the tip |
+| `POST /findHeaderHexForHeights`, 1 to `HEIGHTS_CAP` (1,000) heights | 1 statement (`SQL_ACTIVE_HEADERS_AT`), one seek of the active-height index a distinct height; at most `HEIGHTS_AT_EDGE` (36) reads of the edge where it is on, none for a call of more distinct heights; a body of at most `HEIGHTS_BODY` (65,536) bytes. Where a height asked is above every one held: 1 read of the tip, and for heights at most `GRACE_BLOCKS` (6) above it 1 read-through for the call (the next row) and the statement once more | a statement a height, or a read-through a height |
+| the read-through, for a height at most `GRACE_BLOCKS` (6) above the tip | for one request: courier reads for the heights from the tip to the one asked (the highest such height of a call for many), at most `GRACE_BLOCKS` (6); the write handed off after the answer, inside `HAND_OVER_BUDGET_MS` (20 s) | a read-through for a height further from the tip |
 | `/getHeaders`, `/v2/headers` | 2 statements, at most 10,000 rows ([RANGES.md](RANGES.md)) | a range above the cap |
 | `/events` | one page of at most `PAGE_SIZE` (100) events | a page with a hole ([CHAIN-EVENTS.md](CHAIN-EVENTS.md)) |
 | `/headers/*` | one R2 read; no D1 statement | a D1 read |
@@ -91,8 +91,12 @@ example configuration sets it.
   dots; any other value counts by the address. The header is read beside that
   address alone.
 - **One call for many heights** (`POST /findHeaderHexForHeights`) counts once,
-  on the budget one `/findHeaderHexForHeight` of that caller counts on.
-- **Past a budget** a caller is answered 429 with `Retry-After: 60` and
+  on the budget one `/findHeaderHexForHeight` of that caller counts on. Where it
+  asks heights at most `GRACE_BLOCKS` (6) above the tip, its one read-through
+  counts once on `READ_THROUGH_BUDGET`; past that budget those heights are
+  absent from the answer and the call is answered 200.
+- **Past a budget**, that one case apart, a caller is answered 429 with
+  `Retry-After: 60` and
   `{"status":"error","code":"ERR_RATE_LIMIT","description":"The request rate limit has been exceeded."}`,
   on every route, and one warning in the log names the budget and the kind of
   request, never the caller. It waits and asks again: a 429 says nothing about
