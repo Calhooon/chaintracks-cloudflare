@@ -77,9 +77,10 @@ pub async fn handle_request(mut req: Request, env: &Env, ctx: &Context) -> Resul
     }
 
     // The caller's budgets, before anything is read for the answer.
+    let address = req.headers().get("CF-Connecting-IP").ok().flatten();
+    let address = address.as_deref();
     if let Some(class) = budget::Class::of(method == Method::Get, &path, &req.url()?) {
-        let address = req.headers().get("CF-Connecting-IP").ok().flatten();
-        if !budget::admits(env, class, address.as_deref()).await {
+        if !budget::admits(env, class, address).await {
             return past_budget();
         }
     }
@@ -154,7 +155,7 @@ pub async fn handle_request(mut req: Request, env: &Env, ctx: &Context) -> Resul
             if let Some(view) = view {
                 return event_response(db, env, &req, view, true).await;
             }
-            return handle_v2(&db, env, ctx, &chain, v2p, &req.url()?).await;
+            return handle_v2(&db, env, ctx, &chain, address, v2p, &req.url()?).await;
         }
         return v2_error("ERR_NOT_FOUND", "Not found", 404);
     }
@@ -187,7 +188,7 @@ pub async fn handle_request(mut req: Request, env: &Env, ctx: &Context) -> Resul
         (Method::Get, "/findHeaderHexForHeight") => {
             // (read-through grace: see ensure_fresh_header)
             let url = req.url()?;
-            find_header_hex_for_height(&db, env, ctx, &chain, &url).await
+            find_header_hex_for_height(&db, env, ctx, &chain, address, &url).await
         }
         (Method::Get, "/findHeaderHexForBlockHash") => {
             let url = req.url()?;
@@ -201,7 +202,7 @@ pub async fn handle_request(mut req: Request, env: &Env, ctx: &Context) -> Resul
         // Validation
         (Method::Get, "/isValidRootForHeight") => {
             let url = req.url()?;
-            is_valid_root_for_height(&db, env, ctx, &chain, &url).await
+            is_valid_root_for_height(&db, env, ctx, &chain, address, &url).await
         }
 
         // Admin: ingest raw headers pushed by an operator (concatenated
@@ -364,6 +365,7 @@ async fn find_header_hex_for_height(
     env: &Env,
     ctx: &Context,
     chain: &Chain,
+    address: Option<&str>,
     url: &url::Url,
 ) -> Result<Response> {
     let Some(height) = reference_height(url) else {
@@ -383,7 +385,7 @@ async fn find_header_hex_for_height(
         return crate::edge::answer(edge, &key, response, settled, tags, None).await;
     }
     // Fresh-block grace: verified read-through from the ladder (tip+1..=tip+6).
-    match ensure_fresh_header(db, env, ctx, chain, height).await? {
+    match ensure_fresh_header(db, env, ctx, chain, address, height).await? {
         Fresh::Held(h) => {
             let response = wrap_success(PublicBlockHeader::from(*h))?;
             crate::edge::answer(edge, &key, response, false, String::new(), None).await
@@ -467,6 +469,7 @@ async fn ensure_fresh_header(
     env: &Env,
     ctx: &Context,
     chain: &Chain,
+    address: Option<&str>,
     height: u32,
 ) -> Result<Fresh> {
     let tip = match storage::find_chain_tip(db).await? {
@@ -476,9 +479,9 @@ async fn ensure_fresh_header(
     if height <= tip || height > tip.saturating_add(GRACE_BLOCKS) {
         return Ok(Fresh::Unknown);
     }
-    // One budget for all callers. The tip says whether a height is read
+    // The caller's allowance for this. The tip says whether a height is read
     // through at all, so it is counted here, before any courier is asked.
-    if !budget::admits(env, budget::Class::ReadThrough, None).await {
+    if !budget::admits(env, budget::Class::ReadThrough, address).await {
         return Ok(Fresh::PastBudget);
     }
     // Rule 28 (H12): the ladder the cron reads (WhatsOnChain, Arcade and
@@ -663,6 +666,7 @@ async fn is_valid_root_for_height(
     env: &Env,
     ctx: &Context,
     chain: &Chain,
+    address: Option<&str>,
     url: &url::Url,
 ) -> Result<Response> {
     let root = url
@@ -699,7 +703,7 @@ async fn is_valid_root_for_height(
         return crate::edge::answer(edge, &key, wrap_success(valid)?, settled, tags, None).await;
     }
     // Fresh-block grace: verified read-through from the ladder (tip+1..=tip+6).
-    match ensure_fresh_header(db, env, ctx, chain, height).await? {
+    match ensure_fresh_header(db, env, ctx, chain, address, height).await? {
         Fresh::Held(h) => {
             let response = wrap_success(h.merkle_root.eq_ignore_ascii_case(&root))?;
             crate::edge::answer(edge, &key, response, false, String::new(), None).await
@@ -775,6 +779,7 @@ async fn handle_v2(
     env: &Env,
     ctx: &Context,
     chain: &Chain,
+    address: Option<&str>,
     v2_path: &str,
     url: &url::Url,
 ) -> Result<Response> {
@@ -819,7 +824,7 @@ async fn handle_v2(
             let mut settled = crate::edge::settled(tip, height, edge.line());
             if header.is_none() {
                 // Same fresh-block read-through grace as the v1 surface.
-                match ensure_fresh_header(db, env, ctx, chain, height).await? {
+                match ensure_fresh_header(db, env, ctx, chain, address, height).await? {
                     Fresh::Held(h) => {
                         header = Some(*h);
                         settled = false;

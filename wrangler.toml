@@ -103,12 +103,13 @@ namespace_id = "<your-bulk-budget-namespace-id>"
 limit = 20
 period = 60
 
-# The read-through above the tip, all callers together: 20 a minute.
+# The read-through above the tip, per caller address, the calls that carry none
+# together: 300 a minute.
 [[ratelimits]]
 name = "READ_THROUGH_BUDGET"
 namespace_id = "<your-read-through-budget-namespace-id>"
 [ratelimits.simple]
-limit = 20
+limit = 300
 period = 60
 
 # The calls that carry no caller address (a service binding's), all together:
@@ -182,7 +183,7 @@ period = 60
 name = "READ_THROUGH_BUDGET"
 namespace_id = "<your-beta-read-through-budget-namespace-id>"
 [env.beta.ratelimits.simple]
-limit = 20
+limit = 300
 period = 60
 
 [[env.beta.ratelimits]]

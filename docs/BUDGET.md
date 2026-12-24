@@ -65,16 +65,18 @@ lifetimes").
 
 How many requests a minute one caller may make, counted at the service's own
 door on the platform's rate limiting bindings (`budget.rs`). Each count is
-made before a statement to the store or a call to another service. The figure
-is the deploy's: the `limit` of the binding in `wrangler.toml`
-(`[[ratelimits]]`), here as the example configuration sets it.
+made before the work it bounds: `CALLER_BUDGET`, `BULK_BUDGET` and
+`SHARED_BUDGET` before any statement to the store, `READ_THROUGH_BUDGET` after
+the tip is read and before any courier is asked. The figure is the deploy's:
+the `limit` of the binding in `wrangler.toml` (`[[ratelimits]]`), here as the
+example configuration sets it.
 
 | budget (the binding's name) | what it bounds | counted by | the figure |
 |---|---|---|---|
 | `CALLER_BUDGET` | every route open to anyone | the caller's address | 3,000 a minute |
 | `BULK_BUDGET` | ranges of more than 100 headers (`/getHeaders`, `/v2/headers`), the opening of a stream (`/events/stream`, `/v2/tip/stream`, `/v2/reorg/stream`) and the files under `/headers/`; each draws on `CALLER_BUDGET` too | the caller's address | 20 a minute |
-| `READ_THROUGH_BUDGET` | the read-through for a height at most `GRACE_BLOCKS` (6) above the tip; the store's tip says whether a height is one, so it is counted after that read and before any courier is asked | all callers together | 20 a minute |
-| `SHARED_BUDGET` | the calls that carry no caller address, such as another Worker's through a service binding, whatever they ask; they draw on neither of the first two | all such calls together | 6,000 a minute |
+| `READ_THROUGH_BUDGET` | the read-through for a height at most `GRACE_BLOCKS` (6) above the tip; the store's tip says whether a height is one, so it is counted after that read and before any courier is asked | the caller's address; the calls that carry none, all together | 300 a minute |
+| `SHARED_BUDGET` | the calls that carry no caller address, such as another Worker's through a service binding, whatever they ask; they draw on neither of the first two, and a read-through of theirs draws on `READ_THROUGH_BUDGET` too | all such calls together | 6,000 a minute |
 
 - **The caller's address** is `CF-Connecting-IP` as the platform gives it: an
   IPv4 address itself, an IPv6 address by its /64. A value that is no address
@@ -89,8 +91,8 @@ is the deploy's: the `limit` of the binding in `wrangler.toml`
 - **Not counted**: a CORS preflight, and the operator's `/admin/*`, which its
   token gates.
 - **A budget whose binding a deploy does not configure**, or whose binding does
-  not answer, counts nothing: the request is served, and one warning names the
-  binding.
+  not answer within 250 ms (`ANSWER_MS`), counts nothing: the request is
+  served, and a warning names the binding, an absent one once an isolate.
 
 A budget must never become a wrong answer about the chain, or a request to
 another service.

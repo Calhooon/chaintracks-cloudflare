@@ -4,7 +4,7 @@
 
 use std::cell::RefCell;
 
-use crate::budget::{caller_key, draws, within, Class, Count, Draw};
+use crate::budget::{caller_key, draws, unbound, within, Class, Count, Draw};
 use crate::budget::{ALL, BULK, CALLER, PAST, READ_THROUGH, SHARED};
 
 const V4: &str = "192.0.2.7";
@@ -211,6 +211,25 @@ async fn an_absent_or_failing_binding_serves_the_request_and_is_named_once() {
             "budget BULK_BUDGET: past its limit, class range",
         ]
     );
+}
+
+#[tokio::test]
+async fn an_absent_binding_is_named_once_and_the_request_served_each_time() {
+    // On a thread of its own, as an isolate is.
+    let counts = std::thread::spawn(|| [CALLER, CALLER, BULK, CALLER, BULK].map(unbound));
+    assert_eq!(
+        counts.join().unwrap(),
+        [
+            Count::Unbound,
+            Count::StillUnbound,
+            Count::Unbound,
+            Count::StillUnbound,
+            Count::StillUnbound,
+        ]
+    );
+    let (served, _, lines) = decide(Class::Range, Some(V4), |_| Count::StillUnbound).await;
+    assert!(served);
+    assert!(lines.is_empty(), "{lines:?}");
 }
 
 #[test]

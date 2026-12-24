@@ -6,14 +6,14 @@ Request budgets by caller, on the platform's rate limiting bindings ([docs/BUDGE
 
 - **`CALLER_BUDGET`**: 3,000 requests a minute for one caller address, on every route open to anyone (the reference service's default). The address is `CF-Connecting-IP`; an IPv6 address counts by its /64.
 - **`BULK_BUDGET`**: 20 a minute for one caller address, for ranges of more than 100 headers, stream openings and bulk files together. A consumer that copies the chain by range waits when told ([docs/RANGES.md](docs/RANGES.md)).
-- **`READ_THROUGH_BUDGET`**: 20 a minute for all callers together, for the read-through of a height just above the tip.
+- **`READ_THROUGH_BUDGET`**: 300 a minute for one caller address, for the read-through of a height just above the tip; the calls that carry no caller address have 300 a minute together.
 - **`SHARED_BUDGET`**: 6,000 a minute for all the calls that carry no caller address, such as another Worker's through a service binding.
 - **Past a budget** a caller is answered 429 with `Retry-After: 60` and the reference's own body, `{"status":"error","code":"ERR_RATE_LIMIT","description":"The request rate limit has been exceeded."}`. Inside its budgets every route answers as 0.8.0 does. The operator's `/admin/` routes and a CORS preflight draw on no budget.
-- Each figure is the binding's `limit` in the deploy's own configuration. A deploy that configures none of the four, or whose binding does not answer, serves the request, and a warning in the log names the binding. A refusal logs one warning with the budget's name and the kind of request, never the caller.
+- Each figure is the binding's `limit` in the deploy's own configuration. A deploy that configures none of the four, or whose binding does not answer within 250 ms, serves the request, and a warning in the log names the binding (an absent one once an isolate). A refusal logs one warning with the budget's name and the kind of request, never the caller.
 - The bindings are read by Wrangler 4.36 or later; `package.json` asks for it.
 - The example's beta environment names no peer instance: `UPSTREAM_CHAINTRACKS_URL` is empty there, as at the top level.
 - Held by `src/budget_tests.rs` and, on the compiled Worker, `tests/worker_budgets.mjs`.
-- No dependency's requirement moves.
+- No crate's requirement moves.
 
 ## [0.8.0] - 2026-12-08
 
