@@ -614,7 +614,7 @@ fn the_issue31_statements_are_the_new_literals() {
 }
 
 /// 0.8.3, storage.rs: the served headers at the heights of one call.
-pub(crate) const V083_ACTIVE_HEADERS_AT: &str = "SELECT h.header_id, h.previous_header_id, h.previous_hash, h.height, h.is_active, h.is_chain_tip, h.hash, h.chain_work, h.version, h.merkle_root, h.time, h.bits, h.nonce FROM sync_state s LEFT JOIN headers h ON h.is_active = 1 AND h.height IN (SELECT value FROM json_each(?1)) AND (s.validation_complete = 1 OR h.height <= s.validated_height) WHERE s.id = 1";
+pub(crate) const V083_ACTIVE_HEADERS_AT: &str = "SELECT h.header_id, h.previous_header_id, h.previous_hash, h.height, h.is_active, h.is_chain_tip, h.hash, h.chain_work, h.version, h.merkle_root, h.time, h.bits, h.nonce FROM sync_state s LEFT JOIN json_each(?1) j LEFT JOIN headers h ON h.is_active = 1 AND h.height = j.value AND (s.validation_complete = 1 OR h.height <= s.validated_height) WHERE s.id = 1";
 
 /// The 0.8.3 statement is the literal above.
 #[test]
