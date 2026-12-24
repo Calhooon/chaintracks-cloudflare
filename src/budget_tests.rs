@@ -155,6 +155,32 @@ fn a_caller_from_another_zones_worker_is_counted_by_its_zone() {
     }
 }
 
+/// A zone's name has a key of its own whatever it spells: no address's key
+/// and not the shared one, on every budget a caller's key is counted on.
+#[test]
+fn a_zones_key_has_a_form_no_other_key_has() {
+    let of_zone = |zone| caller_key("2a06:98c0:3600::103", Some(zone));
+    let like_an_address = of_zone(V4);
+    let like_the_shared_key = of_zone(ALL);
+    let mut same = Vec::new();
+    for class in [Class::Read, Class::Range, Class::ReadThrough] {
+        let zone = draws(class, like_an_address.as_deref());
+        for other in draws(class, key_of(Some(V4)).as_deref()) {
+            if zone.contains(&other) {
+                same.push(("a zone named like an address", other));
+            }
+        }
+        let zone = draws(class, like_the_shared_key.as_deref());
+        for other in draws(class, None) {
+            if zone.contains(&other) {
+                same.push(("a zone named like the shared key", other));
+            }
+        }
+    }
+    assert!(same.is_empty(), "one key for two callers: {same:?}");
+    assert_ne!(like_an_address, like_the_shared_key);
+}
+
 #[test]
 fn a_request_draws_on_its_callers_budgets() {
     assert_eq!(draws(Class::Read, Some(V4)), [draw(CALLER, V4)]);
