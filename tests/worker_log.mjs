@@ -91,7 +91,7 @@ const checks = {
     quiet(await linesTo('read-through: couriers:', from), 'seven counts answered')
   },
 
-  async 'a hand-off to a subscriber that answers writes no line for its sends'() {
+  async 'a hand-off to a subscriber that answers writes no line for the time limits on its sends'() {
     const from = log().length
     heard.length = 0
     courierHoldsNext = true

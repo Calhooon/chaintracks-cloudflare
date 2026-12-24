@@ -2,7 +2,7 @@
 
 ## [0.8.2] - 2026-12-24
 
-A budget's count, and a send of a read-through's hand-off, that answers within its time limit writes nothing to the log.
+The time limit on a budget's count, and on a send of a read-through's hand-off, writes nothing to the log when it is not reached.
 
 ## [0.8.1] - 2026-12-24
 
