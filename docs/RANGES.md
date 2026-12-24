@@ -42,6 +42,10 @@ answers bytes whether or not it ends in `.bin`.
   headers came, always `body length / 80`; it is at most the count asked.
 - **A start above the tip** answers 200 with an empty body and
   `X-Header-Count: 0` (`"value": ""` on `/getHeaders`).
+- **A range of more than 100 headers draws on a budget**: 20 a minute for one
+  caller address in the example configuration. Past it the answer is 429
+  `ERR_RATE_LIMIT` with `Retry-After: 60`, on every range route; a copy of the
+  chain waits and asks again ([BUDGET.md](BUDGET.md), "The request budgets").
 - On the v2 path a missing or non-numeric `height`, or a `count` that is
   missing, non-numeric or below 1, answers 400 `ERR_INVALID_PARAMS`.
 - **Lifetimes** are CHAIN-EVENTS.md's, "The header routes' lifetimes": a

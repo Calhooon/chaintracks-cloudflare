@@ -17,6 +17,18 @@ macro_rules! log {
     };
 }
 #[cfg(target_arch = "wasm32")]
+macro_rules! log_warn {
+    ($($t:tt)*) => {
+        ::worker::console_warn!($($t)*)
+    };
+}
+#[cfg(not(target_arch = "wasm32"))]
+macro_rules! log_warn {
+    ($($t:tt)*) => {
+        eprintln!($($t)*)
+    };
+}
+#[cfg(target_arch = "wasm32")]
 macro_rules! log_error {
     ($($t:tt)*) => {
         ::worker::console_error!($($t)*)
@@ -29,7 +41,6 @@ macro_rules! log_error {
     };
 }
 
-#[cfg(test)]
 mod budget;
 #[cfg(test)]
 mod budget_tests;

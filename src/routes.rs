@@ -6,6 +6,7 @@
 
 use worker::*;
 
+use crate::budget;
 use crate::storage;
 use crate::types::{BlockHeader, Chain};
 
@@ -75,6 +76,14 @@ pub async fn handle_request(mut req: Request, env: &Env, ctx: &Context) -> Resul
         return cors_preflight();
     }
 
+    // The caller's budgets, before anything is read for the answer.
+    if let Some(class) = budget::Class::of(method == Method::Get, &path, &req.url()?) {
+        let address = req.headers().get("CF-Connecting-IP").ok().flatten();
+        if !budget::admits(env, class, address.as_deref()).await {
+            return past_budget();
+        }
+    }
+
     if method == Method::Get && path == "/health" {
         let rungs = crate::rungs::configured(env, &crate::sync::chain_of(env));
         return Response::from_json(&crate::health::health(&rungs)).map(add_cors);
@@ -135,13 +144,9 @@ pub async fn handle_request(mut req: Request, env: &Env, ctx: &Context) -> Resul
     // sync/chaintracks-v2-http.json, reference chaintracks-server@1.0.2).
     // Mounted at both /v2/* and /chaintracks/v2/* . The event streams are
     // compatibility views of the #32 journal, at the reference's paths.
-    let v2_path = path
-        .strip_prefix("/chaintracks/v2")
-        .or_else(|| path.strip_prefix("/v2"))
-        .map(|p| p.to_string());
-    if let Some(v2p) = v2_path {
+    if let Some(v2p) = v2_path(&path) {
         if method == Method::Get {
-            let view = match v2p.as_str() {
+            let view = match v2p {
                 "/tip/stream" => Some(crate::events::View::Tip),
                 "/reorg/stream" => Some(crate::events::View::Reorg),
                 _ => None,
@@ -149,7 +154,7 @@ pub async fn handle_request(mut req: Request, env: &Env, ctx: &Context) -> Resul
             if let Some(view) = view {
                 return event_response(db, env, &req, view, true).await;
             }
-            return handle_v2(&db, env, ctx, &chain, &v2p, &req.url()?).await;
+            return handle_v2(&db, env, ctx, &chain, v2p, &req.url()?).await;
         }
         return v2_error("ERR_NOT_FOUND", "Not found", 404);
     }
@@ -259,6 +264,21 @@ pub async fn handle_request(mut req: Request, env: &Env, ctx: &Context) -> Resul
     response.map(add_cors)
 }
 
+/// The path under either mount of the v2 surface.
+pub(crate) fn v2_path(path: &str) -> Option<&str> {
+    path.strip_prefix("/chaintracks/v2")
+        .or_else(|| path.strip_prefix("/v2"))
+}
+
+/// The answer to a caller past a budget: the reference's 429 and its body.
+fn past_budget() -> Result<Response> {
+    let headers = Headers::new();
+    headers.set("Content-Type", "application/json")?;
+    headers.set("Retry-After", budget::RETRY_AFTER_S)?;
+    let response = Response::ok(budget::PAST)?.with_status(429);
+    Ok(add_cors(response.with_headers(headers)))
+}
+
 fn health(chain: &Chain) -> Result<Response> {
     // Root health endpoint returns plain text (matches production exactly)
     Response::ok(format!("Chaintracks {chain}Net Block Header Service"))
@@ -363,11 +383,14 @@ async fn find_header_hex_for_height(
         return crate::edge::answer(edge, &key, response, settled, tags, None).await;
     }
     // Fresh-block grace: verified read-through from the ladder (tip+1..=tip+6).
-    if let Some(h) = ensure_fresh_header(db, env, ctx, chain, height).await? {
-        let response = wrap_success(PublicBlockHeader::from(h))?;
-        return crate::edge::answer(edge, &key, response, false, String::new(), None).await;
+    match ensure_fresh_header(db, env, ctx, chain, height).await? {
+        Fresh::Held(h) => {
+            let response = wrap_success(PublicBlockHeader::from(*h))?;
+            crate::edge::answer(edge, &key, response, false, String::new(), None).await
+        }
+        Fresh::PastBudget => past_budget(),
+        Fresh::Unknown => wrap_error("Header not found", 404),
     }
-    wrap_error("Header not found", 404)
 }
 
 /// The request's origin, the edge's keys' scheme and host.
@@ -430,19 +453,33 @@ async fn served_range(
 /// is never accepted.
 const GRACE_BLOCKS: u32 = 6;
 
+/// What the read-through found.
+enum Fresh {
+    Held(Box<BlockHeader>),
+    /// Outside the grace window, or no courier has it yet.
+    Unknown,
+    /// Past the read-through's budget: no courier was asked.
+    PastBudget,
+}
+
 async fn ensure_fresh_header(
     db: &worker::D1Database,
     env: &Env,
     ctx: &Context,
     chain: &Chain,
     height: u32,
-) -> Result<Option<BlockHeader>> {
+) -> Result<Fresh> {
     let tip = match storage::find_chain_tip(db).await? {
         Some(t) => t.height,
-        None => return Ok(None),
+        None => return Ok(Fresh::Unknown),
     };
     if height <= tip || height > tip.saturating_add(GRACE_BLOCKS) {
-        return Ok(None);
+        return Ok(Fresh::Unknown);
+    }
+    // One budget for all callers. The tip says whether a height is read
+    // through at all, so it is counted here, before any courier is asked.
+    if !budget::admits(env, budget::Class::ReadThrough, None).await {
+        return Ok(Fresh::PastBudget);
     }
     // Rule 28 (H12): the ladder the cron reads (WhatsOnChain, Arcade and
     // Bitails as each other's fallbacks), by height and for the parent walk,
@@ -481,8 +518,10 @@ async fn ensure_fresh_header(
     // The answer: the judged header, where the served ceiling reaches it
     // (P0-4: never above a re-validation in progress).
     match fetched.answer {
-        Some(h) if storage::served_ceiling(db).await?.admits(height) => Ok(Some(h)),
-        _ => Ok(None),
+        Some(h) if storage::served_ceiling(db).await?.admits(height) => {
+            Ok(Fresh::Held(Box::new(h)))
+        }
+        _ => Ok(Fresh::Unknown),
     }
 }
 
@@ -660,14 +699,17 @@ async fn is_valid_root_for_height(
         return crate::edge::answer(edge, &key, wrap_success(valid)?, settled, tags, None).await;
     }
     // Fresh-block grace: verified read-through from the ladder (tip+1..=tip+6).
-    if let Some(h) = ensure_fresh_header(db, env, ctx, chain, height).await? {
-        let response = wrap_success(h.merkle_root.eq_ignore_ascii_case(&root))?;
-        return crate::edge::answer(edge, &key, response, false, String::new(), None).await;
+    match ensure_fresh_header(db, env, ctx, chain, height).await? {
+        Fresh::Held(h) => {
+            let response = wrap_success(h.merkle_root.eq_ignore_ascii_case(&root))?;
+            crate::edge::answer(edge, &key, response, false, String::new(), None).await
+        }
+        Fresh::PastBudget => past_budget(),
+        Fresh::Unknown => wrap_error(
+            &format!("No active header at height {height} ; unable to verify root"),
+            404,
+        ),
     }
-    wrap_error(
-        &format!("No active header at height {height} ; unable to verify root"),
-        404,
-    )
 }
 
 // ═════════════════════════════════════════════════════════════════════════
@@ -710,6 +752,22 @@ use crate::edge::NEAR;
 
 fn v2_valid_hash(h: &str) -> bool {
     h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit())
+}
+
+/// The v2 range's `height` and `count` (docs/RANGES.md), or what its 400
+/// says. The cap mirrors the v1 route's; a larger count truncates to it (the
+/// vector expects X-Header-Count <= requested).
+pub(crate) fn v2_range(url: &url::Url) -> std::result::Result<(u32, u32), &'static str> {
+    let number = |name: &str| {
+        url.query_pairs()
+            .find(|(key, _)| key == name)
+            .and_then(|(_, v)| v.parse::<u32>().ok())
+    };
+    let height = number("height").ok_or("Invalid or missing height parameter")?;
+    let count = number("count")
+        .filter(|c| *c >= 1)
+        .ok_or("Invalid or missing count parameter")?;
+    Ok((height, count.min(RANGE_CAP)))
 }
 
 async fn handle_v2(
@@ -761,9 +819,13 @@ async fn handle_v2(
             let mut settled = crate::edge::settled(tip, height, edge.line());
             if header.is_none() {
                 // Same fresh-block read-through grace as the v1 surface.
-                if let Some(h) = ensure_fresh_header(db, env, ctx, chain, height).await? {
-                    header = Some(h);
-                    settled = false;
+                match ensure_fresh_header(db, env, ctx, chain, height).await? {
+                    Fresh::Held(h) => {
+                        header = Some(*h);
+                        settled = false;
+                    }
+                    Fresh::PastBudget => return past_budget(),
+                    Fresh::Unknown => {}
                 }
             }
             let tags = crate::edge::height_tags(height);
@@ -823,31 +885,10 @@ async fn handle_v2(
         }
 
         "/headers" | "/headers.bin" => {
-            let q = |k: &str| {
-                url.query_pairs()
-                    .find(|(key, _)| key == k)
-                    .map(|(_, v)| v.to_string())
+            let (height, count) = match v2_range(url) {
+                Ok(range) => range,
+                Err(refused) => return v2_error("ERR_INVALID_PARAMS", refused, 400),
             };
-            let Some(height) = q("height").and_then(|v| v.parse::<u32>().ok()) else {
-                return v2_error(
-                    "ERR_INVALID_PARAMS",
-                    "Invalid or missing height parameter",
-                    400,
-                );
-            };
-            let count = match q("count").and_then(|v| v.parse::<u32>().ok()) {
-                Some(c) if c >= 1 => c,
-                _ => {
-                    return v2_error(
-                        "ERR_INVALID_PARAMS",
-                        "Invalid or missing count parameter",
-                        400,
-                    )
-                }
-            };
-            // Public cap mirrors the v1 route; huge counts truncate to what
-            // exists (the vector expects X-Header-Count <= requested).
-            let count = count.min(RANGE_CAP);
             let edge = crate::edge::Edge::of(env);
             let key = crate::edge::Key::RangeV2 {
                 start: height,

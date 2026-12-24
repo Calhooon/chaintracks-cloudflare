@@ -79,6 +79,47 @@ new_sqlite_classes = ["TipStream"]
 binding = "BULK_HEADERS"
 bucket_name = "rust-chaintracks-headers"
 
+# The request budgets (docs/BUDGET.md, "The request budgets"), on the platform's
+# rate limiting bindings (Wrangler 4.36 or later). `limit` is the figure, set
+# here for this deploy; `period` is 10 or 60 seconds, and the 429 past a budget
+# says `Retry-After: 60`. A namespace id is a positive integer of your choosing,
+# one per binding: two bindings with one id share their counts, across Workers
+# too. A budget whose binding is left out counts nothing.
+
+# Every route open to anyone, per caller address: 3,000 requests a minute.
+[[ratelimits]]
+name = "CALLER_BUDGET"
+namespace_id = "<your-caller-budget-namespace-id>"
+[ratelimits.simple]
+limit = 3000
+period = 60
+
+# Ranges of more than 100 headers, stream openings and bulk files, per caller
+# address: 20 a minute.
+[[ratelimits]]
+name = "BULK_BUDGET"
+namespace_id = "<your-bulk-budget-namespace-id>"
+[ratelimits.simple]
+limit = 20
+period = 60
+
+# The read-through above the tip, all callers together: 20 a minute.
+[[ratelimits]]
+name = "READ_THROUGH_BUDGET"
+namespace_id = "<your-read-through-budget-namespace-id>"
+[ratelimits.simple]
+limit = 20
+period = 60
+
+# The calls that carry no caller address (a service binding's), all together:
+# 6,000 a minute.
+[[ratelimits]]
+name = "SHARED_BUDGET"
+namespace_id = "<your-shared-budget-namespace-id>"
+[ratelimits.simple]
+limit = 6000
+period = 60
+
 [triggers]
 crons = ["* * * * *"]
 
@@ -102,7 +143,7 @@ SPLIT_DEPTH = "3"
 CHAIN = "main"
 ARCADE_URL = "<your-arcade-url>"
 BITAILS_URL = "<your-bitails-url>"
-UPSTREAM_CHAINTRACKS_URL = "<your-upstream-chaintracks-url>"
+UPSTREAM_CHAINTRACKS_URL = ""
 TIP_WEBHOOK_URLS = ""
 TIP_STREAM_QUIET_S = "60"
 
@@ -120,6 +161,36 @@ bucket_name = "<your-bulk-headers-beta-bucket>"
 [[env.beta.durable_objects.bindings]]
 name = "TIP_STREAM"
 class_name = "TipStream"
+
+# The request budgets, as at the top level (rate limiting bindings are not
+# inherited), each with a namespace id of beta's own.
+[[env.beta.ratelimits]]
+name = "CALLER_BUDGET"
+namespace_id = "<your-beta-caller-budget-namespace-id>"
+[env.beta.ratelimits.simple]
+limit = 3000
+period = 60
+
+[[env.beta.ratelimits]]
+name = "BULK_BUDGET"
+namespace_id = "<your-beta-bulk-budget-namespace-id>"
+[env.beta.ratelimits.simple]
+limit = 20
+period = 60
+
+[[env.beta.ratelimits]]
+name = "READ_THROUGH_BUDGET"
+namespace_id = "<your-beta-read-through-budget-namespace-id>"
+[env.beta.ratelimits.simple]
+limit = 20
+period = 60
+
+[[env.beta.ratelimits]]
+name = "SHARED_BUDGET"
+namespace_id = "<your-beta-shared-budget-namespace-id>"
+[env.beta.ratelimits.simple]
+limit = 6000
+period = 60
 
 [env.beta.triggers]
 crons = ["* * * * *"]
