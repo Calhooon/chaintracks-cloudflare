@@ -30,6 +30,10 @@ macro_rules! log_error {
 }
 
 #[cfg(test)]
+mod budget;
+#[cfg(test)]
+mod budget_tests;
+#[cfg(test)]
 mod canonicalize_tests;
 #[cfg(test)]
 mod chain_event_tests;
