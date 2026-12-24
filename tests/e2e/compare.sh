@@ -1,11 +1,11 @@
 #!/bin/bash
-# Compare rust-chaintracks responses against production api.calhouninfra.com
-# Usage: ./tests/e2e/compare.sh [rust_url] [prod_url]
+# Compare rust-chaintracks responses against another instance
+# Usage: ./tests/e2e/compare.sh <rust_url> <other_url>
 #
-# Verifies 1:1 parity between our Rust CF Worker and the Node.js production server.
+# Verifies 1:1 parity between this service and another instance.
 
 RUST_URL="${1:-https://your-worker.your-account.workers.dev}"
-PROD_URL="${2:-https://api.calhouninfra.com}"
+PROD_URL="${2:?usage: compare.sh <rust_url> <other_url>}"
 
 PASS=0
 FAIL=0
