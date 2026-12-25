@@ -1854,14 +1854,14 @@ mod tests {
 
     /// To red: answer a list or an object that is no list of heights as one.
     #[test]
-    fn a_body_of_any_nesting_is_answered_as_the_routes_400() {
+    fn a_heights_of_any_nesting_is_answered_as_the_routes_400() {
         for depth in [1, 10, 100, 1_000, 10_000] {
             let mut nested = String::from("7");
             for _ in 0..depth {
                 nested = format!(r#"[{{"a":{nested}}}]"#);
             }
             let brackets = "[".repeat(depth);
-            let name = "n".repeat(30);
+            let name = "list";
             for body in [
                 format!(r#"{{"heights":{nested}}}"#),
                 format!(r#"{{"heights":{{"{name}":"{brackets}"}}}}"#),

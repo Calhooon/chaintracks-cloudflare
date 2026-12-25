@@ -465,14 +465,14 @@ const checks = {
     }
   },
 
-  async 'the headers of many heights: a body of any nesting is answered as the route\'s 400'() {
+  async 'the headers of many heights: a heights of any nesting is answered as the route\'s 400'() {
     const {mf, get} = await start({budgets: PLENTY})
     try {
       await hold(mf, 1100)
       for (const depth of [1, 10, 100, 1000, 8000]) {
         let nested = '7'
         for (let i = 0; i < depth; i++) nested = `[{"a":${nested}}]`
-        const named = JSON.stringify({['n'.repeat(30)]: '['.repeat(depth)})
+        const named = JSON.stringify({list: '['.repeat(depth)})
         for (const body of [`{"heights":${nested}}`, `{"heights":${named}}`]) {
           assert(body.length < 65536, "inside the route's bound")
           const answer = await get(MANY, '192.0.2.84', {method: 'POST', body})
