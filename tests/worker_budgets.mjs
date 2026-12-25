@@ -465,6 +465,30 @@ const checks = {
     }
   },
 
+  async 'the headers of many heights: a heights of any nesting is answered as the route\'s 400'() {
+    const {mf, get} = await start({budgets: PLENTY})
+    try {
+      await hold(mf, 1100)
+      for (const depth of [1, 10, 100, 1000, 8000]) {
+        let nested = '7'
+        for (let i = 0; i < depth; i++) nested = `[{"a":${nested}}]`
+        const named = JSON.stringify({list: '['.repeat(depth)})
+        for (const body of [`{"heights":${nested}}`, `{"heights":${named}}`]) {
+          assert(body.length < 65536, "inside the route's bound")
+          const answer = await get(MANY, '192.0.2.84', {method: 'POST', body})
+          const what = `${depth}: ${body.slice(0, 40)}`
+          assert.equal(answer.status, 400, what)
+          assert.equal(JSON.parse(answer.body).code, 'ERR_INVALID_HEIGHTS', what)
+        }
+      }
+      const kept = await get(MANY, '192.0.2.84', {method: 'POST', body: `{"other":[{"a":[1.5]}],"heights":[8],"heights":[${TIP}]}`})
+      assert.equal(kept.status, 200, 'another member, and the last of a repeated one')
+      assert.deepEqual(JSON.parse(kept.body).value.map(v => v.height), [TIP])
+    } finally {
+      await mf.dispose()
+    }
+  },
+
   async 'the headers of many heights: the one statement reads rows in proportion to the heights asked'() {
     const statement = readFileSync('src/storage.rs', 'utf8').match(/const SQL_ACTIVE_HEADERS_AT: &str =\s*"([^"]+)";/)
     assert(statement, 'src/storage.rs names the statement')

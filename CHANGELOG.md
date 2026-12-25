@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.8.4] - 2026-12-25
+
+- The lock holds `serde_json` 1.0.157 and `ecdsa` 0.17.1; the `serde_json` requirement is `1.0.157`.
+- `POST /findHeaderHexForHeights` reads its body into its own shape; what a caller meets is unchanged.
+
 ## [0.8.3] - 2026-12-24
 
 One call for the headers of many heights, and a caller from another zone's Worker counted by its zone. No migration is added (the last is `0015_writer_lease.sql`), `wrangler.toml` does not change, and every other route answers as 0.8.2 does:
