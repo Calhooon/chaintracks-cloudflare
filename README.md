@@ -1,7 +1,7 @@
 # chaintracks-cloudflare
 
 A BSV block-header service on Cloudflare Workers, with D1 header storage, R2
-bulk export and a Durable Object for tip-stream ingestion. **0.8.3** is the
+bulk export and a Durable Object for tip-stream ingestion. **0.8.4** is the
 version in [Cargo.toml](Cargo.toml); the crate is `bsv-chaintracks-cloudflare`
 and its library keeps the name `rust_chaintracks`. The header frame, compact
 target, proof-of-work check, chain work and the difficulty rule come from

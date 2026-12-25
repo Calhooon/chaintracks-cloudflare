@@ -434,18 +434,124 @@ async fn body_within(req: &mut Request, max: usize) -> Option<Vec<u8>> {
     Some(body)
 }
 
+/// The body of such a call: its `heights`, the last where the member is
+/// repeated, or `None` where that is not a list of at most [`HEIGHTS_CAP`]
+/// non-negative integers. Another member is read as JSON and not kept.
+struct HeightsBody(Option<Vec<u64>>);
+
+impl<'de> serde::Deserialize<'de> for HeightsBody {
+    fn deserialize<D: serde::Deserializer<'de>>(body: D) -> std::result::Result<Self, D::Error> {
+        struct Members;
+        impl<'de> serde::de::Visitor<'de> for Members {
+            type Value = HeightsBody;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut members: A,
+            ) -> std::result::Result<HeightsBody, A::Error> {
+                let mut heights = None;
+                while let Some((name, member)) = members.next_entry::<String, Member>()? {
+                    if name == "heights" {
+                        heights = match member {
+                            Member::Heights(list) => Some(list),
+                            Member::Height(_) | Member::Other => None,
+                        };
+                    }
+                }
+                Ok(HeightsBody(heights))
+            }
+        }
+        body.deserialize_map(Members)
+    }
+}
+
+/// One JSON value of the body, read whole: a height, a list of at most
+/// [`HEIGHTS_CAP`] heights, or any other value, of which nothing is kept.
+enum Member {
+    Height(u64),
+    Heights(Vec<u64>),
+    Other,
+}
+
+impl<'de> serde::Deserialize<'de> for Member {
+    fn deserialize<D: serde::Deserializer<'de>>(value: D) -> std::result::Result<Self, D::Error> {
+        struct AnyJson;
+        impl<'de> serde::de::Visitor<'de> for AnyJson {
+            type Value = Member;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a JSON value")
+            }
+
+            fn visit_u64<E>(self, height: u64) -> std::result::Result<Member, E> {
+                Ok(Member::Height(height))
+            }
+
+            fn visit_i64<E>(self, _: i64) -> std::result::Result<Member, E> {
+                Ok(Member::Other)
+            }
+
+            fn visit_f64<E>(self, _: f64) -> std::result::Result<Member, E> {
+                Ok(Member::Other)
+            }
+
+            fn visit_bool<E>(self, _: bool) -> std::result::Result<Member, E> {
+                Ok(Member::Other)
+            }
+
+            fn visit_str<E>(self, _: &str) -> std::result::Result<Member, E> {
+                Ok(Member::Other)
+            }
+
+            fn visit_unit<E>(self) -> std::result::Result<Member, E> {
+                Ok(Member::Other)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut list: A,
+            ) -> std::result::Result<Member, A::Error> {
+                let mut heights = Some(Vec::new());
+                while let Some(element) = list.next_element()? {
+                    heights = match (heights, element) {
+                        (Some(mut held), Member::Height(height)) if held.len() < HEIGHTS_CAP => {
+                            held.push(height);
+                            Some(held)
+                        }
+                        _ => None,
+                    };
+                }
+                Ok(heights.map_or(Member::Other, Member::Heights))
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut members: A,
+            ) -> std::result::Result<Member, A::Error> {
+                while members.next_entry::<String, Member>()?.is_some() {}
+                Ok(Member::Other)
+            }
+        }
+        value.deserialize_any(AnyJson)
+    }
+}
+
 /// The heights of `{"heights":[...]}`, each once, ascending: 1 to
 /// [`HEIGHTS_CAP`] non-negative integers in any order. A height past
 /// `MAX_HEIGHT` is one no chain holds, so it is left out.
 pub(crate) fn asked_heights(body: &[u8]) -> Option<BTreeSet<u32>> {
-    let body: serde_json::Map<String, serde_json::Value> = serde_json::from_slice(body).ok()?;
-    let heights = body.get("heights")?.as_array()?;
-    if heights.is_empty() || heights.len() > HEIGHTS_CAP {
+    let HeightsBody(Some(heights)) = serde_json::from_slice(body).ok()? else {
+        return None;
+    };
+    if heights.is_empty() {
         return None;
     }
-    let heights: Option<Vec<u64>> = heights.iter().map(|h| h.as_u64()).collect();
     Some(
-        heights?
+        heights
             .into_iter()
             .filter(|h| *h <= u64::from(MAX_HEIGHT))
             .map(|h| h as u32)
@@ -1706,6 +1812,63 @@ mod tests {
             r#"{"heights":["7"]}"#,
         ] {
             assert_eq!(read(body), None, "{body}");
+        }
+    }
+
+    /// Another member is JSON and changes nothing; of a repeated `heights`
+    /// the last is the call's.
+    #[test]
+    fn the_last_heights_of_a_body_is_read_and_another_member_is_only_json() {
+        let read = |body: &str| super::asked_heights(body.as_bytes());
+        let seven = Some([7].into_iter().collect());
+        for body in [
+            r#"{"other":{"a":[1,-1,1.5,"b",null,true,{}]},"heights":[7]}"#,
+            r#"{"heights":[7],"other":[[7],8]}"#,
+            r#"{"heights":"x","heights":[7]}"#,
+            r#"{"heights":[8],"heights":[7]}"#,
+            r#"{"h\u0065ights":[7]}"#,
+            " {\"heights\" : [ 7 ] }\n",
+        ] {
+            assert_eq!(read(body), seven, "{body}");
+        }
+        for body in [
+            r#"{"heights":[7],"heights":"x"}"#,
+            r#"{"heights":[7],"heights":[]}"#,
+            r#"{"heights":[7],"other":x}"#,
+            r#"{"heights":[7],"other":1e999}"#,
+            r#"{"heights":[7],"other":"\ud800"}"#,
+            r#"{"heights":[7]} 7"#,
+            r#"{"heights":[-0]}"#,
+            r#"{"heights":[7e0]}"#,
+            r#"{"heights":[18446744073709551616]}"#,
+        ] {
+            assert_eq!(read(body), None, "{body}");
+        }
+        let other = |depth: usize| {
+            let (open, close) = ("[".repeat(depth), "]".repeat(depth));
+            read(&format!(r#"{{"heights":[7],"other":{open}{close}}}"#))
+        };
+        assert_eq!(other(100), seven);
+        assert_eq!(other(200), None);
+    }
+
+    /// To red: answer a list or an object that is no list of heights as one.
+    #[test]
+    fn a_body_of_any_nesting_is_answered_as_the_routes_400() {
+        for depth in [1, 10, 100, 1_000, 10_000] {
+            let mut nested = String::from("7");
+            for _ in 0..depth {
+                nested = format!(r#"[{{"a":{nested}}}]"#);
+            }
+            let brackets = "[".repeat(depth);
+            let name = "n".repeat(30);
+            for body in [
+                format!(r#"{{"heights":{nested}}}"#),
+                format!(r#"{{"heights":{{"{name}":"{brackets}"}}}}"#),
+            ] {
+                let what = &body[..body.len().min(60)];
+                assert_eq!(super::asked_heights(body.as_bytes()), None, "{what}");
+            }
         }
     }
 
