@@ -110,28 +110,64 @@ pub fn purge_url(zone: &str) -> String {
     format!("https://api.cloudflare.com/client/v4/zones/{zone}/purge_cache")
 }
 
+/// The generation of the kept answers: a word of every address
+/// ([`Key::url`]). An answer kept under another generation is not read.
+const GENERATION: u32 = 2;
+
+/// A root or a hash as an address holds it: exactly 64 hexadecimal
+/// characters, in lower case. [`Hex64::parse`] is the only way to make one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hex64(String);
+
+impl Hex64 {
+    /// `text` in lower case, when it is exactly 64 ASCII hexadecimal
+    /// characters, in either case.
+    pub fn parse(text: &str) -> Option<Self> {
+        (text.len() == 64 && text.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| Self(text.to_ascii_lowercase()))
+    }
+}
+
+/// Where a kept answer is stored and looked up. [`Key::url`] is the only
+/// place one is made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Address(String);
+
+impl Address {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// The answers the edge keeps, one canonical key each (a query's order or an
-/// extra parameter never makes a second entry).
+/// extra parameter never makes a second entry). A key holds numbers and
+/// [`Hex64`]s alone, so its address is the address of its own question.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Key {
     HeightV1(u32),
     HeightV2 { height: u32, bin: bool },
-    HashV1(String),
-    HashV2 { hash: String, bin: bool },
-    Root { height: u32, root: String },
+    HashV1(Hex64),
+    HashV2 { hash: Hex64, bin: bool },
+    Root { height: u32, root: Hex64 },
     RangeV1 { start: u32, count: u32 },
     RangeV2 { start: u32, count: u32, bin: bool },
 }
 
 impl Key {
-    pub fn url(&self, origin: &str) -> String {
+    pub fn url(&self, origin: &str) -> Address {
         let bin = |b: &bool| if *b { ".bin" } else { "" };
         let path = match self {
             Key::HeightV1(h) => format!("v1/height/{h}"),
             Key::HeightV2 { height, bin: b } => format!("v2/height/{height}{}", bin(b)),
-            Key::HashV1(hash) => format!("v1/hash/{hash}"),
-            Key::HashV2 { hash, bin: b } => format!("v2/hash/{hash}{}", bin(b)),
-            Key::Root { height, root } => format!("root/{height}/{root}"),
+            Key::HashV1(Hex64(hash)) => format!("v1/hash/{hash}"),
+            Key::HashV2 {
+                hash: Hex64(hash),
+                bin: b,
+            } => format!("v2/hash/{hash}{}", bin(b)),
+            Key::Root {
+                height,
+                root: Hex64(root),
+            } => format!("root/{height}/{root}"),
             Key::RangeV1 { start, count } => format!("v1/range/{start}/{count}"),
             Key::RangeV2 {
                 start,
@@ -139,13 +175,14 @@ impl Key {
                 bin: b,
             } => format!("v2/range/{start}/{count}{}", bin(b)),
         };
-        format!("{origin}/__edge/{path}")
+        Address(format!("{origin}/__edge/{GENERATION}/{path}"))
     }
 }
 
 /// The keys a replacement at `height` (its old header `hashes`) deletes in
-/// the colo that writes it; the zone purge reaches the roots and ranges.
-pub fn local_keys(origin: &str, heights: &[u32], hashes: &[String]) -> Vec<String> {
+/// the colo that writes it; the zone purge reaches the roots and ranges. A
+/// hash that is not a [`Hex64`] has no key.
+pub fn local_keys(origin: &str, heights: &[u32], hashes: &[String]) -> Vec<Address> {
     let mut keys = Vec::new();
     for h in heights {
         keys.push(Key::HeightV1(*h).url(origin));
@@ -153,12 +190,12 @@ pub fn local_keys(origin: &str, heights: &[u32], hashes: &[String]) -> Vec<Strin
             keys.push(Key::HeightV2 { height: *h, bin }.url(origin));
         }
     }
-    for hash in hashes {
+    for hash in hashes.iter().filter_map(|h| Hex64::parse(h)) {
         keys.push(Key::HashV1(hash.clone()).url(origin));
         for bin in [false, true] {
             keys.push(
                 Key::HashV2 {
-                    hash: hash.to_lowercase(),
+                    hash: hash.clone(),
                     bin,
                 }
                 .url(origin),
@@ -169,12 +206,14 @@ pub fn local_keys(origin: &str, heights: &[u32], hashes: &[String]) -> Vec<Strin
 }
 
 /// The kept answer for `key`, when the edge is on and holds one. A cache
-/// fault is a miss, never a failed request.
-pub async fn lookup(edge: Edge, key: &str) -> Option<Response> {
+/// fault is a miss, never a failed request; a question with no address
+/// (`None`) is not looked up.
+pub async fn lookup<'a>(edge: Edge, key: impl Into<Option<&'a Address>>) -> Option<Response> {
+    let key = key.into()?;
     if edge == Edge::Off {
         return None;
     }
-    match worker::Cache::default().get(key, false).await {
+    match worker::Cache::default().get(key.as_str(), false).await {
         Ok(hit) => hit,
         Err(e) => {
             log_error!("edge: cache read failed: {e:?}");
@@ -184,10 +223,12 @@ pub async fn lookup(edge: Edge, key: &str) -> Option<Response> {
 }
 
 /// Set the answer's `Cache-Control`, and keep a settled answer at `key` with
-/// its tags when the edge is on (written on the D1 read that serves it).
-pub async fn answer(
+/// its tags when the edge is on (written on the D1 read that serves it). The
+/// answer to a question with no address (`None`) carries the same headers and
+/// is not kept.
+pub async fn answer<'a>(
     edge: Edge,
-    key: &str,
+    key: impl Into<Option<&'a Address>>,
     mut response: Response,
     settled: bool,
     tags: String,
@@ -198,9 +239,12 @@ pub async fn answer(
     }
     if settled && edge != Edge::Off {
         response.headers_mut().set("Cache-Tag", &tags)?;
+        let Some(key) = key.into() else {
+            return Ok(response);
+        };
         match response.cloned() {
             Ok(kept) => {
-                if let Err(e) = worker::Cache::default().put(key, kept).await {
+                if let Err(e) = worker::Cache::default().put(key.as_str(), kept).await {
                     log_error!("edge: cache write failed: {e:?}");
                 }
             }

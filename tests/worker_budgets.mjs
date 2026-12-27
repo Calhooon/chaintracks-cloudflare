@@ -2,7 +2,8 @@
 // limiting bindings as the local runtime carries them: a caller inside each
 // budget and past it, a call that carries no caller address, a binding that is
 // absent, one whose call fails and one that never answers; and the one call for
-// the headers of many heights, its answers and its count. Small limits stand in for the figures of wrangler.toml, but where a check names the example's.
+// the headers of many heights, its answers and its count; and the answers the
+// edge keeps, each the answer to its own question. Small limits stand in for the figures of wrangler.toml, but where a check names the example's.
 // Fully local; no deploy.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -138,6 +139,34 @@ async function hold(mf, last, without = []) {
       536870912, printf('%064x', h * 7919 + 5000000), 1231006505 + h, 486604799, h * 3000000 FROM seq WHERE h <> ?3`)
     .bind(last, JSON.stringify(without), TIP).run()
   return db
+}
+
+// The root and the hash `hold` gives the header at `h`, and a root question.
+const heldRoot = h => (h * 7919 + 5000000).toString(16).padStart(64, '0')
+const heldHash = h => (h + 1000001).toString(16).padStart(64, '0')
+const rootAsked = (height, root) => `/isValidRootForHeight?height=${height}&root=${encodeURIComponent(root)}`
+const VALID = '{"status":"success","value":true}'
+const NOT_VALID = '{"status":"success","value":false}'
+
+// Texts that are not 64 hexadecimal characters, plain and percent-encoded:
+// the parts of an address at `h`, and a root with a character more, less or
+// other.
+function notHex64(h) {
+  const [root, hash, up] = [heldRoot(h), heldHash(h), '..']
+  const relative = [
+    [up, h, root],
+    [up, up, 'v1', 'height', h], [up, up, 'v2', 'height', h], [up, up, 'v2', 'height', h + '.bin'],
+    [up, up, 'v1', 'hash', hash], [up, up, 'v2', 'hash', hash], [up, up, 'v2', 'hash', hash + '.bin'],
+    [up, up, 'v1', 'range', h - 1, 3], [up, up, 'v2', 'range', h - 1, 3], [up, up, 'v2', 'range', h - 1, 3 + '.bin'],
+  ]
+  const encoded = part => part === up ? '%2e%2e' : part
+  return [
+    ...relative.flatMap(parts => [
+      parts.join('/'), parts.map(encoded).join('/'), parts.join('%2F'), parts.map(encoded).join('%2F'), parts.join('\\'),
+    ]),
+    '', 'ab', root.slice(1), root + '0', root.slice(1) + 'g', 'é'.repeat(32), ' '.repeat(64),
+    ...['/', '/.', '?', '?a=b', '#', '#a', '%', '%20', ' '].map(end => root + end),
+  ]
 }
 
 // The 80 bytes of the header the single route answers, as hex.
@@ -737,6 +766,100 @@ const checks = {
       for (const line of said) assert.match(line, /budget (CALLER|BULK)_BUDGET: the binding did not answer; request served/)
     } finally {
       await mf.dispose()
+    }
+  },
+
+  async 'a kept answer is the answer to its own question'() {
+    const LAST = 1100
+    const services = []
+    // The same headers, the edge off and on: an answer's status, bytes and lifetime.
+    const serving = async vars => {
+      const service = await start({budgets: PLENTY, vars})
+      services.push(service)
+      const db = await hold(service.mf, LAST)
+      await db.batch([
+        db.prepare('UPDATE headers SET is_chain_tip = 0 WHERE height = ?').bind(TIP),
+        db.prepare('UPDATE headers SET is_chain_tip = 1 WHERE height = ?').bind(LAST),
+      ])
+      return async ([path, init = {}]) => {
+        const response = await service.mf.dispatchFetch('https://headers.test' + path, {...init, headers: {'CF-Connecting-IP': '192.0.2.90'}})
+        const bytes = Buffer.from(await response.arrayBuffer()).toString('hex')
+        return {status: response.status, bytes, control: response.headers.get('cache-control')}
+      }
+    }
+    try {
+      const store = await serving({})
+      const edge = await serving({HEADER_EDGE_DEPTH: '400'})
+      const honest = h => [
+        [rootAsked(h, heldRoot(h))],
+        [`/findHeaderHexForHeight?height=${h}`],
+        [`/v2/header/height/${h}`],
+        [`/v2/header/height/${h}.bin`],
+        [`/findHeaderHexForBlockHash?hash=${heldHash(h)}`],
+        [`/v2/header/hash/${heldHash(h)}`],
+        [`/v2/header/hash/${heldHash(h)}.bin`],
+        [`/getHeaders?height=${h - 1}&count=3`],
+        [`/v2/headers?height=${h - 1}&count=3`],
+        [`/v2/headers.bin?height=${h - 1}&count=3`],
+        [MANY, asking([h])],
+      ]
+      const same = async (question, before) => {
+        const answer = await edge(question)
+        const truth = await store(question)
+        assert.equal(answer.status, 200, question[0])
+        assert.deepEqual([answer.status, answer.bytes], [truth.status, truth.bytes], question[0])
+        if (before) assert.deepEqual(answer, before, question[0])
+        return answer
+      }
+      // The questions at the first height are asked before and after, those at
+      // the two others after alone.
+      const [FIRST_ASKED, AT, LATER] = [7, 8, 9]
+      const before = []
+      for (const question of honest(FIRST_ASKED)) before.push(await same(question))
+      assert.equal(Buffer.from(before[0].bytes, 'hex').toString(), VALID, 'an honest root')
+      for (const text of [FIRST_ASKED, AT, LATER].flatMap(notHex64)) {
+        const answer = await edge([rootAsked(AT, text)])
+        assert.equal(answer.status, 200, text)
+        assert.equal(Buffer.from(answer.bytes, 'hex').toString(), NOT_VALID, text)
+        assert.equal(answer.control, 'public, max-age=86400', text)
+      }
+      for (const [i, question] of honest(FIRST_ASKED).entries()) await same(question, before[i])
+      for (const question of [...honest(AT), ...honest(LATER)]) await same(question)
+    } finally {
+      for (const {mf} of services) await mf.dispose()
+    }
+  },
+
+  async 'a root that is not 64 hexadecimal characters is answered and not kept'() {
+    const texts = notHex64(7)
+    const {mf, get} = await start({budgets: PLENTY, vars: {HEADER_EDGE_DEPTH: '400'}})
+    try {
+      const db = await hold(mf, 1100, [5])
+      await db.batch([
+        db.prepare('UPDATE headers SET is_chain_tip = 0 WHERE height = ?').bind(TIP),
+        db.prepare('UPDATE headers SET is_chain_tip = 1 WHERE height = 1100'),
+      ])
+      // No active header at the height: the route's 404, whatever the root.
+      const absent = await get(rootAsked(5, heldRoot(5)), '192.0.2.91')
+      assert.equal(absent.status, 404)
+      for (const text of texts) {
+        assert.equal((await get(rootAsked(8, text), '192.0.2.91')).body, NOT_VALID, text)
+        const answer = await get(rootAsked(5, text), '192.0.2.91')
+        assert.deepEqual([answer.status, answer.body], [404, absent.body], text)
+      }
+      // The store no longer serves the height: an answer kept would still be given.
+      await db.prepare('UPDATE headers SET is_active = 0 WHERE height = 8').run()
+      for (const text of texts) assert.equal((await get(rootAsked(8, text), '192.0.2.91')).status, 404, text)
+    } finally {
+      await mf.dispose()
+    }
+    // A height just above the tip, read through.
+    const fresh = await startReal({...PLENTY}, new Set([REAL_TIP + 1]))
+    try {
+      const answer = await fresh.get(rootAsked(REAL_TIP + 1, texts[0]), '192.0.2.92')
+      assert.deepEqual([answer.status, answer.body, answer.headers.get('cache-control')], [200, NOT_VALID, 'no-cache'])
+    } finally {
+      await fresh.mf.dispose()
     }
   },
 }

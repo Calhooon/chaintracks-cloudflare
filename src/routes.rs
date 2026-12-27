@@ -860,8 +860,9 @@ async fn find_header_hex_for_block_hash(
     };
 
     let edge = crate::edge::Edge::of(env);
-    let key = crate::edge::Key::HashV1(hash.clone()).url(&origin(url));
-    if let Some(hit) = crate::edge::lookup(edge, &key).await {
+    let key = crate::edge::Hex64::parse(&hash)
+        .map(|hash| crate::edge::Key::HashV1(hash).url(&origin(url)));
+    if let Some(hit) = crate::edge::lookup(edge, key.as_ref()).await {
         return Ok(hit);
     }
     match served_by_hash(db, &hash).await? {
@@ -869,7 +870,7 @@ async fn find_header_hex_for_block_hash(
             let settled = crate::edge::settled(tip, h.height, edge.line());
             let tags = crate::edge::height_tags(h.height);
             let response = wrap_success(PublicBlockHeader::from(h))?;
-            crate::edge::answer(edge, &key, response, settled, tags, None).await
+            crate::edge::answer(edge, key.as_ref(), response, settled, tags, None).await
         }
         (None, _) => wrap_error("Header not found", 404),
     }
@@ -991,25 +992,25 @@ async fn is_valid_root_for_height(
     //    "invalid", or a storage hole reads as proof-rejection downstream
     //    (wallet-infra already treats an error here as "fall back to WoC").
     let edge = crate::edge::Edge::of(env);
-    let key = crate::edge::Key::Root {
-        height,
-        root: root.to_lowercase(),
-    }
-    .url(&origin(url));
-    if let Some(hit) = crate::edge::lookup(edge, &key).await {
+    // A root that is not 64 hexadecimal characters has no address: it is
+    // judged below, nothing looked up and nothing kept.
+    let key = crate::edge::Hex64::parse(&root)
+        .map(|root| crate::edge::Key::Root { height, root }.url(&origin(url)));
+    if let Some(hit) = crate::edge::lookup(edge, key.as_ref()).await {
         return Ok(hit);
     }
     if let (Some(h), tip) = served_at_height(db, height).await? {
         let valid = h.merkle_root.eq_ignore_ascii_case(&root);
         let settled = crate::edge::settled(tip, height, edge.line());
         let tags = crate::edge::height_tags(height);
-        return crate::edge::answer(edge, &key, wrap_success(valid)?, settled, tags, None).await;
+        let response = wrap_success(valid)?;
+        return crate::edge::answer(edge, key.as_ref(), response, settled, tags, None).await;
     }
     // Fresh-block grace: verified read-through from the ladder (tip+1..=tip+6).
     match fresh_header(db, env, ctx, chain, caller, height).await? {
         Fresh::Held(h) => {
             let response = wrap_success(h.merkle_root.eq_ignore_ascii_case(&root))?;
-            crate::edge::answer(edge, &key, response, false, String::new(), None).await
+            crate::edge::answer(edge, key.as_ref(), response, false, String::new(), None).await
         }
         Fresh::PastBudget => past_budget(),
         Fresh::Unknown => wrap_error(
@@ -1165,12 +1166,14 @@ async fn handle_v2(
             }
             let hash = raw.to_lowercase();
             let edge = crate::edge::Edge::of(env);
-            let key = crate::edge::Key::HashV2 {
-                hash: hash.clone(),
-                bin: want_bin,
-            }
-            .url(&origin(url));
-            if let Some(hit) = crate::edge::lookup(edge, &key).await {
+            let key = crate::edge::Hex64::parse(&hash).map(|hash| {
+                crate::edge::Key::HashV2 {
+                    hash,
+                    bin: want_bin,
+                }
+                .url(&origin(url))
+            });
+            if let Some(hit) = crate::edge::lookup(edge, key.as_ref()).await {
                 return Ok(hit);
             }
             let (header, tip) = served_by_hash(db, &hash).await?;
@@ -1189,7 +1192,7 @@ async fn handle_v2(
             } else {
                 v2_json(PublicBlockHeader::from(h), NEAR)?
             };
-            crate::edge::answer(edge, &key, response, settled, tags, Some(V060)).await
+            crate::edge::answer(edge, key.as_ref(), response, settled, tags, Some(V060)).await
         }
 
         "/headers" | "/headers.bin" => {
