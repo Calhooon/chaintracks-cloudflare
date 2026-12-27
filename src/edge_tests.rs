@@ -234,3 +234,51 @@ fn a_kept_answers_address_is_canonical_and_its_own_questions_alone() {
         }
     }
 }
+
+/// Every kind of key: its own address, as it is written, and nothing else.
+#[test]
+fn a_kept_answer_names_its_own_question() {
+    let o = "https://worker.test";
+    let hash = hex64(&"ab".repeat(32));
+    let mut keys = vec![
+        Key::HeightV1(7),
+        Key::HeightV1(8),
+        Key::HashV1(hash.clone()),
+        Key::Root {
+            height: 7,
+            root: hash.clone(),
+        },
+        Key::RangeV1 { start: 7, count: 3 },
+    ];
+    for bin in [false, true] {
+        keys.push(Key::HeightV2 { height: 7, bin });
+        keys.push(Key::HashV2 {
+            hash: hash.clone(),
+            bin,
+        });
+        keys.push(Key::RangeV2 {
+            start: 7,
+            count: 3,
+            bin,
+        });
+    }
+    for key in &keys {
+        let address = key.url(o);
+        let own = address.as_str();
+        for other in &keys {
+            let named = other.url(o);
+            assert_eq!(edge::names(Some(named.as_str()), &address), other == key);
+        }
+        assert!(!edge::names(None, &address), "no header");
+        for named in [
+            String::new(),
+            format!("{own}, {own}"),
+            format!("{own} "),
+            own.to_uppercase(),
+            own[..own.len() - 1].to_string(),
+            key.url("https://other.test").as_str().to_string(),
+        ] {
+            assert!(!edge::names(Some(&named), &address), "{named:?}");
+        }
+    }
+}

@@ -169,6 +169,59 @@ function notHex64(h) {
   ]
 }
 
+// The questions at `h` whose answers the edge keeps, each with its address.
+const NAMED = 'x-edge-address'
+const keptQuestions = h => [
+  [rootAsked(h, heldRoot(h)), `root/${h}/${heldRoot(h)}`],
+  [`/findHeaderHexForHeight?height=${h}`, `v1/height/${h}`],
+  [`/v2/header/height/${h}`, `v2/height/${h}`],
+  [`/v2/header/height/${h}.bin`, `v2/height/${h}.bin`],
+  [`/findHeaderHexForBlockHash?hash=${heldHash(h)}`, `v1/hash/${heldHash(h)}`],
+  [`/v2/header/hash/${heldHash(h)}`, `v2/hash/${heldHash(h)}`],
+  [`/v2/header/hash/${heldHash(h)}.bin`, `v2/hash/${heldHash(h)}.bin`],
+  [`/getHeaders?height=${h - 1}&count=3`, `v1/range/${h - 1}/3`],
+  [`/v2/headers?height=${h - 1}&count=3`, `v2/range/${h - 1}/3`],
+  [`/v2/headers.bin?height=${h - 1}&count=3`, `v2/range/${h - 1}/3.bin`],
+].map(([path, address]) => ({path, address: 'https://headers.test/__edge/2/' + address}))
+
+// The service with the edge on and settled heights held, and the cache it
+// keeps answers in: `ask` a question, `entry` reads an address, `keep` writes
+// `bytes` there as a settled answer with these `named` headers.
+async function startKept() {
+  const {mf} = await start({budgets: PLENTY, vars: {HEADER_EDGE_DEPTH: '400'}})
+  const db = await hold(mf, 1100)
+  await db.batch([
+    db.prepare('UPDATE headers SET is_chain_tip = 0 WHERE height = ?').bind(TIP),
+    db.prepare('UPDATE headers SET is_chain_tip = 1 WHERE height = 1100'),
+  ])
+  const cache = (await mf.getCaches()).default
+  const read = async response => ({
+    status: response.status, bytes: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers),
+  })
+  return {
+    mf,
+    ask: async (path, init = {}) => read(await mf.dispatchFetch('https://headers.test' + path, {...init, headers: {'CF-Connecting-IP': '192.0.2.93'}})),
+    entry: async address => {
+      const found = await cache.match(address)
+      assert(found, 'kept at ' + address)
+      return read(found)
+    },
+    keep: async (address, bytes, type, named) => {
+      const headers = [['content-type', type], ['cache-control', 'public, max-age=86400'], ['cache-tag', 'h-7,hb-0']]
+      await cache.put(address, new Response(bytes, {headers: [...headers, ...named.map(value => [NAMED, value])]}))
+    },
+  }
+}
+
+// An answer of the same shape as `bytes`, and not the same answer.
+function another(bytes, type) {
+  if (type !== 'application/json') return Buffer.concat([Buffer.from([bytes[0] ^ 1]), bytes.subarray(1)])
+  const {status, value} = JSON.parse(bytes)
+  const changed = typeof value === 'boolean' ? !value
+    : typeof value === 'string' ? 'ff' + value.slice(2) : {...value, nonce: value.nonce + 1}
+  return Buffer.from(JSON.stringify({status, value: changed}))
+}
+
 // The 80 bytes of the header the single route answers, as hex.
 function frame(header) {
   const number = n => { const b = Buffer.alloc(4); b.writeUInt32LE(n); return b }
@@ -860,6 +913,80 @@ const checks = {
       assert.deepEqual([answer.status, answer.body, answer.headers.get('cache-control')], [200, NOT_VALID, 'no-cache'])
     } finally {
       await fresh.mf.dispose()
+    }
+  },
+
+  async 'a kept answer names its own question'() {
+    const {mf, ask, entry, keep} = await startKept()
+    // What the connection and the clock write is no part of an answer.
+    const carried = ({headers}) => Object.fromEntries(Object.entries(headers).filter(([name]) =>
+      !['age', 'date', 'connection', 'keep-alive', 'content-length', 'content-encoding', 'transfer-encoding'].includes(name)))
+    try {
+      for (const {path, address} of keptQuestions(7)) {
+        const first = await ask(path)
+        assert.equal(first.status, 200, path)
+        assert.equal(first.headers['cache-control'], 'public, max-age=86400', path)
+        const kept = await entry(address)
+        assert.equal(kept.headers[NAMED], address, path)
+        const second = await ask(path)
+        assert.equal(second.headers['cf-cache-status'], 'HIT', path)
+        assert.equal(second.status, first.status, path)
+        assert(second.bytes.equals(first.bytes), 'byte for byte: ' + path)
+        for (const answer of [first, second]) assert(!(NAMED in answer.headers), path)
+        for (const name of ['content-type', 'cache-control', 'cache-tag', 'x-block-height', 'x-start-height', 'x-header-count']) {
+          assert.equal(second.headers[name], first.headers[name], `${name}: ${path}`)
+        }
+        // The answer carries the kept copy's headers, all but that one.
+        const {[NAMED]: own, ...others} = carried(kept)
+        assert.equal(own, address)
+        assert.deepEqual(carried(second), others, path)
+        // An entry that names its question is the one served.
+        const type = first.headers['content-type']
+        const other = another(first.bytes, type)
+        await keep(address, other, type, [address])
+        assert((await ask(path)).bytes.equals(other), 'served from its address: ' + path)
+      }
+      const {value} = JSON.parse((await ask('/findHeaderHexForHeight?height=7')).bytes)
+      const many = await ask(MANY, asking([7]))
+      assert.deepEqual(JSON.parse(many.bytes).value, [{height: 7, hex: frame(value)}], 'the many-heights route reads the same entry')
+      assert(!(NAMED in many.headers))
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'an entry that does not name its question is not served'() {
+    const {mf, ask, entry, keep} = await startKept()
+    try {
+      const elsewhere = keptQuestions(8)
+      for (const [i, {path, address}] of keptQuestions(7).entries()) {
+        const truth = await ask(path)
+        assert.equal(truth.status, 200, path)
+        const type = truth.headers['content-type']
+        const other = another(truth.bytes, type)
+        assert(!other.equals(truth.bytes), path)
+        const many = address.includes('/v1/height/') && (await ask(MANY, asking([7]))).bytes
+        for (const [what, named] of [
+          ['no header', []], ["another question's address", [elsewhere[i].address]], ['an empty header', ['']], ['two', [address, address]],
+        ]) {
+          await keep(address, other, type, named)
+          assert((await entry(address)).bytes.equals(other), `the entry stands, ${what}: ${path}`)
+          for (let n = 0; many && n < 2; n++) {
+            assert((await ask(MANY, asking([7]))).bytes.equals(many), `the many-heights route, ${what}`)
+          }
+          for (const time of ['asked', 'asked again']) {
+            const answer = await ask(path)
+            assert.equal(answer.status, 200, `${time}, ${what}: ${path}`)
+            assert(answer.bytes.equals(truth.bytes), `the true answer, ${time}, ${what}: ${path}`)
+            assert(!(NAMED in answer.headers), `${time}, ${what}: ${path}`)
+          }
+          const kept = await entry(address)
+          assert(kept.bytes.equals(truth.bytes), `the true answer is kept over it, ${what}: ${path}`)
+          assert.equal(kept.headers[NAMED], address, `${what}: ${path}`)
+        }
+      }
+    } finally {
+      await mf.dispose()
     }
   },
 }

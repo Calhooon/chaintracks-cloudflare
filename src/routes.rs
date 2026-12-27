@@ -1646,7 +1646,11 @@ fn cors_preflight() -> Result<Response> {
     Ok(Response::empty()?.with_status(204).with_headers(headers))
 }
 
+/// A kept answer goes out with the headers it was kept with.
 fn add_cors(mut response: Response) -> Response {
+    if crate::edge::from_cache(&response) {
+        return response;
+    }
     let _ = response
         .headers_mut()
         .set("Access-Control-Allow-Origin", "*");

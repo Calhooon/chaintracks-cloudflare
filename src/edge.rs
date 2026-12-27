@@ -205,16 +205,46 @@ pub fn local_keys(origin: &str, heights: &[u32], hashes: &[String]) -> Vec<Addre
     keys
 }
 
-/// The kept answer for `key`, when the edge is on and holds one. A cache
-/// fault is a miss, never a failed request; a question with no address
-/// (`None`) is not looked up.
+/// The header of a kept copy that holds its own [`Address`]. [`answer`]
+/// writes it, [`lookup`] checks it and removes it; no caller receives it.
+const NAMED: &str = "x-edge-address";
+
+/// Whether an entry whose [`NAMED`] header reads `named` is the answer kept
+/// at `address`: exactly that text, once (a repeated header reads as a list).
+pub fn names(named: Option<&str>, address: &Address) -> bool {
+    named == Some(address.as_str())
+}
+
+/// `entry` as its caller receives it, when it names `address`: the headers it
+/// was kept with, without [`NAMED`].
+fn own(entry: Response, address: &Address) -> Option<Response> {
+    let named = entry.headers().get(NAMED).ok().flatten();
+    if !names(named.as_deref(), address) {
+        return None;
+    }
+    // The runtime lets no header of a cache's response change: a copy does.
+    let headers = entry.headers().clone();
+    headers.delete(NAMED).ok()?;
+    Some(entry.with_headers(headers))
+}
+
+/// Whether `response` came from the cache: the runtime writes this header on
+/// every one, and takes a response without it for a miss.
+pub fn from_cache(response: &Response) -> bool {
+    response.headers().has("CF-Cache-Status").unwrap_or(false)
+}
+
+/// The kept answer for `key`, when the edge is on and holds one that names
+/// its question ([`NAMED`]); any other entry is a miss. A cache fault is a
+/// miss, never a failed request; a question with no address (`None`) is not
+/// looked up.
 pub async fn lookup<'a>(edge: Edge, key: impl Into<Option<&'a Address>>) -> Option<Response> {
     let key = key.into()?;
     if edge == Edge::Off {
         return None;
     }
     match worker::Cache::default().get(key.as_str(), false).await {
-        Ok(hit) => hit,
+        Ok(entry) => own(entry?, key),
         Err(e) => {
             log_error!("edge: cache read failed: {e:?}");
             None
@@ -223,9 +253,9 @@ pub async fn lookup<'a>(edge: Edge, key: impl Into<Option<&'a Address>>) -> Opti
 }
 
 /// Set the answer's `Cache-Control`, and keep a settled answer at `key` with
-/// its tags when the edge is on (written on the D1 read that serves it). The
-/// answer to a question with no address (`None`) carries the same headers and
-/// is not kept.
+/// its tags when the edge is on (written on the D1 read that serves it); the
+/// kept copy alone names its question ([`NAMED`]). The answer to a question
+/// with no address (`None`) carries the same headers and is not kept.
 pub async fn answer<'a>(
     edge: Edge,
     key: impl Into<Option<&'a Address>>,
@@ -242,13 +272,17 @@ pub async fn answer<'a>(
         let Some(key) = key.into() else {
             return Ok(response);
         };
-        match response.cloned() {
+        let kept = response.cloned().and_then(|mut kept| {
+            kept.headers_mut().set(NAMED, key.as_str())?;
+            Ok(kept)
+        });
+        match kept {
             Ok(kept) => {
                 if let Err(e) = worker::Cache::default().put(key.as_str(), kept).await {
                     log_error!("edge: cache write failed: {e:?}");
                 }
             }
-            Err(e) => log_error!("edge: answer not cloned: {e:?}"),
+            Err(e) => log_error!("edge: answer not kept: {e:?}"),
         }
     }
     Ok(response)

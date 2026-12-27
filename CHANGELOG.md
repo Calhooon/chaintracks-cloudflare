@@ -4,6 +4,7 @@
 
 - A kept answer's address is made of checked parts: a height or a count in decimal digits; a root and a hash of exactly 64 hexadecimal characters, in lower case.
 - `GET /isValidRootForHeight` with a `root` that is not 64 hexadecimal characters answers what it answered before; nothing is looked up or kept for it.
+- A kept answer names its own question; an entry that does not is not served.
 - Kept answers are of a new generation.
 - A caller meets what it met before. No migration is added and `wrangler.toml` does not change.
 
