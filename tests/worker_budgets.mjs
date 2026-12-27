@@ -920,7 +920,7 @@ const checks = {
     const {mf, ask, entry, keep} = await startKept()
     // What the connection and the clock write is no part of an answer.
     const carried = ({headers}) => Object.fromEntries(Object.entries(headers).filter(([name]) =>
-      !['age', 'date', 'connection', 'keep-alive', 'content-length', 'content-encoding', 'transfer-encoding'].includes(name)))
+      !['age', 'date', 'connection', 'keep-alive', 'content-length', 'content-encoding', 'mf-content-encoding', 'transfer-encoding'].includes(name)))
     try {
       for (const {path, address} of keptQuestions(7)) {
         const first = await ask(path)
