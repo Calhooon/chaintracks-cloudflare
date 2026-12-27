@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "bsv-chaintracks-cloudflare"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "bsv-rs",
  "chrono",

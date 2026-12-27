@@ -2,7 +2,8 @@
 // limiting bindings as the local runtime carries them: a caller inside each
 // budget and past it, a call that carries no caller address, a binding that is
 // absent, one whose call fails and one that never answers; and the one call for
-// the headers of many heights, its answers and its count. Small limits stand in for the figures of wrangler.toml, but where a check names the example's.
+// the headers of many heights, its answers and its count; and the answers the
+// edge keeps, each the answer to its own question. Small limits stand in for the figures of wrangler.toml, but where a check names the example's.
 // Fully local; no deploy.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
@@ -138,6 +139,87 @@ async function hold(mf, last, without = []) {
       536870912, printf('%064x', h * 7919 + 5000000), 1231006505 + h, 486604799, h * 3000000 FROM seq WHERE h <> ?3`)
     .bind(last, JSON.stringify(without), TIP).run()
   return db
+}
+
+// The root and the hash `hold` gives the header at `h`, and a root question.
+const heldRoot = h => (h * 7919 + 5000000).toString(16).padStart(64, '0')
+const heldHash = h => (h + 1000001).toString(16).padStart(64, '0')
+const rootAsked = (height, root) => `/isValidRootForHeight?height=${height}&root=${encodeURIComponent(root)}`
+const VALID = '{"status":"success","value":true}'
+const NOT_VALID = '{"status":"success","value":false}'
+
+// Texts that are not 64 hexadecimal characters, plain and percent-encoded:
+// the parts of an address at `h`, and a root with a character more, less or
+// other.
+function notHex64(h) {
+  const [root, hash, up] = [heldRoot(h), heldHash(h), '..']
+  const relative = [
+    [up, h, root],
+    [up, up, 'v1', 'height', h], [up, up, 'v2', 'height', h], [up, up, 'v2', 'height', h + '.bin'],
+    [up, up, 'v1', 'hash', hash], [up, up, 'v2', 'hash', hash], [up, up, 'v2', 'hash', hash + '.bin'],
+    [up, up, 'v1', 'range', h - 1, 3], [up, up, 'v2', 'range', h - 1, 3], [up, up, 'v2', 'range', h - 1, 3 + '.bin'],
+  ]
+  const encoded = part => part === up ? '%2e%2e' : part
+  return [
+    ...relative.flatMap(parts => [
+      parts.join('/'), parts.map(encoded).join('/'), parts.join('%2F'), parts.map(encoded).join('%2F'), parts.join('\\'),
+    ]),
+    '', 'ab', root.slice(1), root + '0', root.slice(1) + 'g', 'é'.repeat(32), ' '.repeat(64),
+    ...['/', '/.', '?', '?a=b', '#', '#a', '%', '%20', ' '].map(end => root + end),
+  ]
+}
+
+// The questions at `h` whose answers the edge keeps, each with its address.
+const NAMED = 'x-edge-address'
+const keptQuestions = h => [
+  [rootAsked(h, heldRoot(h)), `root/${h}/${heldRoot(h)}`],
+  [`/findHeaderHexForHeight?height=${h}`, `v1/height/${h}`],
+  [`/v2/header/height/${h}`, `v2/height/${h}`],
+  [`/v2/header/height/${h}.bin`, `v2/height/${h}.bin`],
+  [`/findHeaderHexForBlockHash?hash=${heldHash(h)}`, `v1/hash/${heldHash(h)}`],
+  [`/v2/header/hash/${heldHash(h)}`, `v2/hash/${heldHash(h)}`],
+  [`/v2/header/hash/${heldHash(h)}.bin`, `v2/hash/${heldHash(h)}.bin`],
+  [`/getHeaders?height=${h - 1}&count=3`, `v1/range/${h - 1}/3`],
+  [`/v2/headers?height=${h - 1}&count=3`, `v2/range/${h - 1}/3`],
+  [`/v2/headers.bin?height=${h - 1}&count=3`, `v2/range/${h - 1}/3.bin`],
+].map(([path, address]) => ({path, address: 'https://headers.test/__edge/2/' + address}))
+
+// The service with the edge on and settled heights held, and the cache it
+// keeps answers in: `ask` a question, `entry` reads an address, `keep` writes
+// `bytes` there as a settled answer with these `named` headers.
+async function startKept() {
+  const {mf} = await start({budgets: PLENTY, vars: {HEADER_EDGE_DEPTH: '400'}})
+  const db = await hold(mf, 1100)
+  await db.batch([
+    db.prepare('UPDATE headers SET is_chain_tip = 0 WHERE height = ?').bind(TIP),
+    db.prepare('UPDATE headers SET is_chain_tip = 1 WHERE height = 1100'),
+  ])
+  const cache = (await mf.getCaches()).default
+  const read = async response => ({
+    status: response.status, bytes: Buffer.from(await response.arrayBuffer()), headers: Object.fromEntries(response.headers),
+  })
+  return {
+    mf,
+    ask: async (path, init = {}) => read(await mf.dispatchFetch('https://headers.test' + path, {...init, headers: {'CF-Connecting-IP': '192.0.2.93'}})),
+    entry: async address => {
+      const found = await cache.match(address)
+      assert(found, 'kept at ' + address)
+      return read(found)
+    },
+    keep: async (address, bytes, type, named) => {
+      const headers = [['content-type', type], ['cache-control', 'public, max-age=86400'], ['cache-tag', 'h-7,hb-0']]
+      await cache.put(address, new Response(bytes, {headers: [...headers, ...named.map(value => [NAMED, value])]}))
+    },
+  }
+}
+
+// An answer of the same shape as `bytes`, and not the same answer.
+function another(bytes, type) {
+  if (type !== 'application/json') return Buffer.concat([Buffer.from([bytes[0] ^ 1]), bytes.subarray(1)])
+  const {status, value} = JSON.parse(bytes)
+  const changed = typeof value === 'boolean' ? !value
+    : typeof value === 'string' ? 'ff' + value.slice(2) : {...value, nonce: value.nonce + 1}
+  return Buffer.from(JSON.stringify({status, value: changed}))
 }
 
 // The 80 bytes of the header the single route answers, as hex.
@@ -735,6 +817,174 @@ const checks = {
       const said = await logged(3)
       assert.equal(said.length, 3, 'a line for each count that had no answer')
       for (const line of said) assert.match(line, /budget (CALLER|BULK)_BUDGET: the binding did not answer; request served/)
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'a kept answer is the answer to its own question'() {
+    const LAST = 1100
+    const services = []
+    // The same headers, the edge off and on: an answer's status, bytes and lifetime.
+    const serving = async vars => {
+      const service = await start({budgets: PLENTY, vars})
+      services.push(service)
+      const db = await hold(service.mf, LAST)
+      await db.batch([
+        db.prepare('UPDATE headers SET is_chain_tip = 0 WHERE height = ?').bind(TIP),
+        db.prepare('UPDATE headers SET is_chain_tip = 1 WHERE height = ?').bind(LAST),
+      ])
+      return async ([path, init = {}]) => {
+        const response = await service.mf.dispatchFetch('https://headers.test' + path, {...init, headers: {'CF-Connecting-IP': '192.0.2.90'}})
+        const bytes = Buffer.from(await response.arrayBuffer()).toString('hex')
+        return {status: response.status, bytes, control: response.headers.get('cache-control')}
+      }
+    }
+    try {
+      const store = await serving({})
+      const edge = await serving({HEADER_EDGE_DEPTH: '400'})
+      const honest = h => [
+        [rootAsked(h, heldRoot(h))],
+        [`/findHeaderHexForHeight?height=${h}`],
+        [`/v2/header/height/${h}`],
+        [`/v2/header/height/${h}.bin`],
+        [`/findHeaderHexForBlockHash?hash=${heldHash(h)}`],
+        [`/v2/header/hash/${heldHash(h)}`],
+        [`/v2/header/hash/${heldHash(h)}.bin`],
+        [`/getHeaders?height=${h - 1}&count=3`],
+        [`/v2/headers?height=${h - 1}&count=3`],
+        [`/v2/headers.bin?height=${h - 1}&count=3`],
+        [MANY, asking([h])],
+      ]
+      const same = async (question, before) => {
+        const answer = await edge(question)
+        const truth = await store(question)
+        assert.equal(answer.status, 200, question[0])
+        assert.deepEqual([answer.status, answer.bytes], [truth.status, truth.bytes], question[0])
+        if (before) assert.deepEqual(answer, before, question[0])
+        return answer
+      }
+      // The questions at the first height are asked before and after, those at
+      // the two others after alone.
+      const [FIRST_ASKED, AT, LATER] = [7, 8, 9]
+      const before = []
+      for (const question of honest(FIRST_ASKED)) before.push(await same(question))
+      assert.equal(Buffer.from(before[0].bytes, 'hex').toString(), VALID, 'an honest root')
+      for (const text of [FIRST_ASKED, AT, LATER].flatMap(notHex64)) {
+        const answer = await edge([rootAsked(AT, text)])
+        assert.equal(answer.status, 200, text)
+        assert.equal(Buffer.from(answer.bytes, 'hex').toString(), NOT_VALID, text)
+        assert.equal(answer.control, 'public, max-age=86400', text)
+      }
+      for (const [i, question] of honest(FIRST_ASKED).entries()) await same(question, before[i])
+      for (const question of [...honest(AT), ...honest(LATER)]) await same(question)
+    } finally {
+      for (const {mf} of services) await mf.dispose()
+    }
+  },
+
+  async 'a root that is not 64 hexadecimal characters is answered and not kept'() {
+    const texts = notHex64(7)
+    const {mf, get} = await start({budgets: PLENTY, vars: {HEADER_EDGE_DEPTH: '400'}})
+    try {
+      const db = await hold(mf, 1100, [5])
+      await db.batch([
+        db.prepare('UPDATE headers SET is_chain_tip = 0 WHERE height = ?').bind(TIP),
+        db.prepare('UPDATE headers SET is_chain_tip = 1 WHERE height = 1100'),
+      ])
+      // No active header at the height: the route's 404, whatever the root.
+      const absent = await get(rootAsked(5, heldRoot(5)), '192.0.2.91')
+      assert.equal(absent.status, 404)
+      for (const text of texts) {
+        assert.equal((await get(rootAsked(8, text), '192.0.2.91')).body, NOT_VALID, text)
+        const answer = await get(rootAsked(5, text), '192.0.2.91')
+        assert.deepEqual([answer.status, answer.body], [404, absent.body], text)
+      }
+      // The store no longer serves the height: an answer kept would still be given.
+      await db.prepare('UPDATE headers SET is_active = 0 WHERE height = 8').run()
+      for (const text of texts) assert.equal((await get(rootAsked(8, text), '192.0.2.91')).status, 404, text)
+    } finally {
+      await mf.dispose()
+    }
+    // A height just above the tip, read through.
+    const fresh = await startReal({...PLENTY}, new Set([REAL_TIP + 1]))
+    try {
+      const answer = await fresh.get(rootAsked(REAL_TIP + 1, texts[0]), '192.0.2.92')
+      assert.deepEqual([answer.status, answer.body, answer.headers.get('cache-control')], [200, NOT_VALID, 'no-cache'])
+    } finally {
+      await fresh.mf.dispose()
+    }
+  },
+
+  async 'a kept answer names its own question'() {
+    const {mf, ask, entry, keep} = await startKept()
+    // What the connection and the clock write is no part of an answer.
+    const carried = ({headers}) => Object.fromEntries(Object.entries(headers).filter(([name]) =>
+      !['age', 'date', 'connection', 'keep-alive', 'content-length', 'content-encoding', 'mf-content-encoding', 'transfer-encoding'].includes(name)))
+    try {
+      for (const {path, address} of keptQuestions(7)) {
+        const first = await ask(path)
+        assert.equal(first.status, 200, path)
+        assert.equal(first.headers['cache-control'], 'public, max-age=86400', path)
+        const kept = await entry(address)
+        assert.equal(kept.headers[NAMED], address, path)
+        const second = await ask(path)
+        assert.equal(second.headers['cf-cache-status'], 'HIT', path)
+        assert.equal(second.status, first.status, path)
+        assert(second.bytes.equals(first.bytes), 'byte for byte: ' + path)
+        for (const answer of [first, second]) assert(!(NAMED in answer.headers), path)
+        for (const name of ['content-type', 'cache-control', 'cache-tag', 'x-block-height', 'x-start-height', 'x-header-count']) {
+          assert.equal(second.headers[name], first.headers[name], `${name}: ${path}`)
+        }
+        // The answer carries the kept copy's headers, all but that one.
+        const {[NAMED]: own, ...others} = carried(kept)
+        assert.equal(own, address)
+        assert.deepEqual(carried(second), others, path)
+        // An entry that names its question is the one served.
+        const type = first.headers['content-type']
+        const other = another(first.bytes, type)
+        await keep(address, other, type, [address])
+        assert((await ask(path)).bytes.equals(other), 'served from its address: ' + path)
+      }
+      const {value} = JSON.parse((await ask('/findHeaderHexForHeight?height=7')).bytes)
+      const many = await ask(MANY, asking([7]))
+      assert.deepEqual(JSON.parse(many.bytes).value, [{height: 7, hex: frame(value)}], 'the many-heights route reads the same entry')
+      assert(!(NAMED in many.headers))
+    } finally {
+      await mf.dispose()
+    }
+  },
+
+  async 'an entry that does not name its question is not served'() {
+    const {mf, ask, entry, keep} = await startKept()
+    try {
+      const elsewhere = keptQuestions(8)
+      for (const [i, {path, address}] of keptQuestions(7).entries()) {
+        const truth = await ask(path)
+        assert.equal(truth.status, 200, path)
+        const type = truth.headers['content-type']
+        const other = another(truth.bytes, type)
+        assert(!other.equals(truth.bytes), path)
+        const many = address.includes('/v1/height/') && (await ask(MANY, asking([7]))).bytes
+        for (const [what, named] of [
+          ['no header', []], ["another question's address", [elsewhere[i].address]], ['an empty header', ['']], ['two', [address, address]],
+        ]) {
+          await keep(address, other, type, named)
+          assert((await entry(address)).bytes.equals(other), `the entry stands, ${what}: ${path}`)
+          for (let n = 0; many && n < 2; n++) {
+            assert((await ask(MANY, asking([7]))).bytes.equals(many), `the many-heights route, ${what}`)
+          }
+          for (const time of ['asked', 'asked again']) {
+            const answer = await ask(path)
+            assert.equal(answer.status, 200, `${time}, ${what}: ${path}`)
+            assert(answer.bytes.equals(truth.bytes), `the true answer, ${time}, ${what}: ${path}`)
+            assert(!(NAMED in answer.headers), `${time}, ${what}: ${path}`)
+          }
+          const kept = await entry(address)
+          assert(kept.bytes.equals(truth.bytes), `the true answer is kept over it, ${what}: ${path}`)
+          assert.equal(kept.headers[NAMED], address, `${what}: ${path}`)
+        }
+      }
     } finally {
       await mf.dispose()
     }

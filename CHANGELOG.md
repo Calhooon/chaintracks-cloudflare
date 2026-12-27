@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.8.5] - 2026-12-27
+
+- A kept answer's address is made of checked parts: a height or a count in decimal digits; a root and a hash of exactly 64 hexadecimal characters, in lower case.
+- `GET /isValidRootForHeight` with a `root` that is not 64 hexadecimal characters answers what it answered before; nothing is looked up or kept for it.
+- A kept answer names its own question; an entry that does not is not served.
+- Kept answers are of a new generation.
+- A caller meets what it met before. No migration is added and `wrangler.toml` does not change.
+
 ## [0.8.4] - 2026-12-25
 
 - The lock holds `serde_json` 1.0.157 and `ecdsa` 0.17.1; the `serde_json` requirement is `1.0.157`.
