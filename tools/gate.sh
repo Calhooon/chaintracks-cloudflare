@@ -102,17 +102,39 @@ build_worker() {
   fi
 }
 
-# cargo install does nothing where the version asked for is already there.
-install_nextest() { cargo install --locked --root "$TOOLS" "cargo-nextest@$NEXTEST"; }
-install_worker_build() { cargo install --locked --root "$TOOLS" "worker-build@$WORKER_BUILD"; }
+# Each tool is installed where its version is missing, then asked its version before it is used.
+# cargo install does nothing where its record already names the version asked for.
+install_nextest() {
+  cargo install --locked --root "$TOOLS" "cargo-nextest@$NEXTEST"
+  check_version cargo-nextest "$NEXTEST" "$TOOLS/bin/cargo-nextest" nextest --version
+}
+install_worker_build() {
+  cargo install --locked --root "$TOOLS" "worker-build@$WORKER_BUILD"
+  check_version worker-build "$WORKER_BUILD" "$TOOLS/bin/worker-build" --version
+}
 install_miniflare() {
-  local have
-  have=$(node -p 'require(process.argv[1]).version' "$TOOLS/node/node_modules/miniflare/package.json" 2>/dev/null || true)
-  if [ "$have" = "$MINIFLARE" ]; then
-    echo "gate: miniflare $MINIFLARE is already installed"
-  else
+  if [ "$(miniflare_version 2>/dev/null)" != "$MINIFLARE" ]; then
     npm install --prefix "$TOOLS/node" --no-save --package-lock=false "miniflare@$MINIFLARE"
   fi
+  check_version miniflare "$MINIFLARE" miniflare_version
+}
+miniflare_version() {
+  node -p 'require(process.argv[1]).version' "$TOOLS/node/node_modules/miniflare/package.json"
+}
+
+# check_version <tool> <pinned version> <command that prints the tool's own>: the answer is that
+# version alone, or holds it on a line `release: <version>`, as nextest's does.
+check_version() {
+  local tool=$1 pin=$2 have
+  shift 2
+  have=$("$@") || have=
+  have=${have##*release: }
+  have=${have%%$'\n'*}
+  if [ "$have" != "$pin" ]; then
+    echo "gate: $tool in $TOOLS says it is '$have', not $pin; remove it there, or its cache entry" >&2
+    return 1
+  fi
+  echo "gate: $tool is $have"
 }
 
 # For a hosted job: the versions its setup installs and the key of its tools' cache (their names and
