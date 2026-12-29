@@ -82,12 +82,18 @@ step_worker() {
 
 # What the steps share.
 
-# The release build, which must leave every tracked file as it found it.
+# The release build, which must leave tracked files alone. In a hosted job (GitHub sets
+# GITHUB_ACTIONS=true in every one) no tracked file may differ from the commit afterwards; at a desk
+# each must be as the build found it, so a person may have edits in hand.
 build_worker() {
   local before after
   before=$(git diff HEAD | git hash-object --stdin)
   install_worker_build
   "$TOOLS/bin/worker-build" --release --locked
+  if [ "${GITHUB_ACTIONS:-}" = true ]; then
+    git diff --exit-code HEAD
+    return
+  fi
   after=$(git diff HEAD | git hash-object --stdin)
   if [ "$before" != "$after" ]; then
     git diff HEAD
