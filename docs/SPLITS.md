@@ -1,4 +1,4 @@
-# Rung tips and persistent branch splits (0.4.1)
+# Rung tips and persistent branch splits (0.4.1) (trial)
 
 The service continues to choose the most-work chain of valid headers it has
 seen. It does not emulate a node's hold. The 2026-10-16 ruling in

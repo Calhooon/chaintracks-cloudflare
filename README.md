@@ -1,4 +1,4 @@
-# chaintracks-cloudflare (trial)
+# chaintracks-cloudflare
 
 A BSV block-header service on Cloudflare Workers, with D1 header storage, R2
 bulk export and a Durable Object for tip-stream ingestion. **0.9.0** is the
