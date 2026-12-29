@@ -219,9 +219,9 @@ async fn failed_unknown_and_late_observations_do_not_resolve_a_split() {
 
 /// `/getInfo` tells a tip this service has checked from one a courier only
 /// named: a tip whose header no courier serves keeps the courier's hash and
-/// height, marked `checked: false`; so does a stored one above the heights
-/// the re-validation has passed, and a rung not observed yet. To red: mark
-/// every observed rung checked.
+/// height, marked `checked: false`; so does a stored one beside the active
+/// chain or above the heights the re-validation has passed, and a rung not
+/// observed yet. To red: mark every observed rung checked.
 #[tokio::test]
 async fn a_rung_tip_this_service_has_not_checked_is_marked_so() {
     async fn rung(db: &SqliteDb, name: &str) -> serde_json::Value {
@@ -254,8 +254,14 @@ async fn a_rung_tip_this_service_has_not_checked_is_marked_so() {
     assert_eq!(tip["checked"], false, "{tip}");
     assert_eq!(tip["isActive"], false, "{tip}");
 
-    // The header arrives and passes the checks.
+    // The header arrives, beside the active one; then its branch is active.
     tick(&db, &a[..=2], &[a[1].clone(), named.clone()]).await;
+    let tip = rung(&db, "arcade").await;
+    assert_eq!(tip["hash"], named.hash);
+    assert!(tip["chainWork"].is_string(), "{tip}");
+    assert_eq!(tip["checked"], false, "{tip}");
+    let next = header(named.height + 1, "the block on it", &named.hash);
+    insert_header(&db, regtest(), &next).await.unwrap();
     let tip = rung(&db, "arcade").await;
     assert_eq!(tip["hash"], named.hash);
     assert_eq!(tip["checked"], true, "{tip}");
