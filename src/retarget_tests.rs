@@ -658,6 +658,39 @@ async fn the_pass_advances_in_chunks_and_completes_at_the_tip() {
     assert_eq!(served_tip(&db).await.unwrap().map(|t| t.height), Some(20));
 }
 
+/// `/getInfo` while the stored chain is re-validated: `heightLive` stays the
+/// stored tip (the reference's meaning), `servedHeight` is the height of the
+/// tip the routes serve, absent while nothing is served. To red: answer the
+/// served height as `heightLive`, or the stored tip as `servedHeight`.
+#[tokio::test]
+async fn get_info_during_a_re_validation_tells_the_height_served_from_the_height_stored() {
+    async fn heights(db: &SqliteDb) -> (bool, Option<u64>) {
+        let info = crate::storage::get_info(db, &crate::types::Chain::Main)
+            .await
+            .unwrap();
+        let info = serde_json::to_value(&info).unwrap();
+        let served = info.get("servedHeight").map(|h| h.as_u64().unwrap());
+        let tip = served_tip(db).await.unwrap().map(|t| u64::from(t.height));
+        assert_eq!(served, tip, "the tip the routes serve: {info}");
+        assert_eq!(info["heightLive"], 20, "the stored tip: {info}");
+        (info["validationComplete"] == true, served)
+    }
+    let mut rows = vec![regtest_genesis()];
+    for h in 1..=20u32 {
+        let parent = rows.last().unwrap().hash.clone();
+        rows.push(header(h, &format!("legacy {h}"), &parent));
+    }
+    let db = legacy_store(&rows).await;
+    let params = ChainParams::regtest();
+    assert_eq!(heights(&db).await, (false, None));
+    revalidate_step(&db, &params, 5).await.unwrap();
+    assert_eq!(heights(&db).await, (false, Some(5)));
+    revalidate_step(&db, &params, 5).await.unwrap();
+    assert_eq!(heights(&db).await, (false, Some(10)));
+    revalidate_step(&db, &params, 100).await.unwrap();
+    assert_eq!(heights(&db).await, (true, Some(20)));
+}
+
 /// A reorg below the cursor while the pass runs: the cursor steps back to
 /// the fork and the new branch is passed.
 #[tokio::test]

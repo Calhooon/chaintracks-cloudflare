@@ -217,6 +217,65 @@ async fn failed_unknown_and_late_observations_do_not_resolve_a_split() {
     );
 }
 
+/// `/getInfo` tells a tip this service has checked from one a courier only
+/// named: a tip whose header no courier serves keeps the courier's hash and
+/// height, marked `checked: false`; so does a stored one above the heights
+/// the re-validation has passed, and a rung not observed yet. To red: mark
+/// every observed rung checked.
+#[tokio::test]
+async fn a_rung_tip_this_service_has_not_checked_is_marked_so() {
+    async fn rung(db: &SqliteDb, name: &str) -> serde_json::Value {
+        let info = serde_json::to_value(get_info(db, &Chain::Main).await.unwrap()).unwrap();
+        let tips = info["rungTips"].as_array().unwrap();
+        tips.iter().find(|t| t["name"] == name).unwrap().clone()
+    }
+    let db = SqliteDb::migrated();
+    let root = header(965_875, "x", &block_hash("the block below x"));
+    insert_header(&db, regtest(), &root).await.unwrap();
+    let a = branch(&root, "a");
+    let named = header(a[2].height, "a tip no courier serves", &a[1].hash);
+    let claims = source(&a[..=2]);
+    claims.tip(named.height, &named.hash);
+    let ladder = CourierLadder::new(
+        vec![("woc", source(&a[..=2])), ("arcade", claims)],
+        0,
+        regtest().clone(),
+    );
+    let hooks = RecordedWebhooks::new("", "");
+    run_cron(&db, regtest(), &ladder, None, &hooks)
+        .await
+        .unwrap();
+    let tip = rung(&db, "woc").await;
+    assert_eq!(tip["hash"], a[2].hash);
+    assert_eq!(tip["checked"], true, "{tip}");
+    let tip = rung(&db, "arcade").await;
+    assert_eq!(tip["hash"], named.hash);
+    assert_eq!(tip["height"], named.height);
+    assert_eq!(tip["checked"], false, "{tip}");
+    assert_eq!(tip["isActive"], false, "{tip}");
+
+    // The header arrives and passes the checks.
+    tick(&db, &a[..=2], &[a[1].clone(), named.clone()]).await;
+    let tip = rung(&db, "arcade").await;
+    assert_eq!(tip["hash"], named.hash);
+    assert_eq!(tip["checked"], true, "{tip}");
+
+    // Above the heights the re-validation has passed, a stored tip is not.
+    db.conn()
+        .execute(
+            "UPDATE sync_state SET validation_complete = 0, validated_height = ?1",
+            [a[1].height],
+        )
+        .unwrap();
+    for name in ["woc", "arcade"] {
+        assert_eq!(rung(&db, name).await["checked"], false, "{name}");
+    }
+
+    let definitions = crate::rungs::definitions(&Chain::Main, |_| None);
+    let unobserved = crate::rungs::for_config(&definitions, Vec::new());
+    assert!(unobserved.iter().all(|t| t.hash.is_none() && !t.checked));
+}
+
 #[tokio::test]
 async fn split_snapshot_and_journal_commit_together() {
     let (db, a, b) = stored_fork().await;

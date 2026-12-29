@@ -94,6 +94,8 @@ print(json.dumps(statements))
   assert.equal(info.rungTips.find(r => r.name === 'arcade').implementation, 'peer')
   assert.equal(info.rungTips.find(r => r.name === 'arcade').isActive, false)
   assert.equal(info.rungTips.find(r => r.name === 'woc').chainWork, '6'.padStart(64, '0'))
+  assert.deepEqual(info.rungTips.map(r => r.checked), [true, true, true], 'each tip is a header held and checked')
+  assert.deepEqual([info.heightLive, info.servedHeight], [a[4].height, a[4].height])
   left = a[3]; right = b[3]
   await cron()
   const opened = await splitRows()
