@@ -204,24 +204,31 @@ lag before treating beta as ready. Deployments remain operator actions.
 
 ## Build and gate
 
-With Rust 1.95.0, its wasm target and worker-build 0.7.5 available, the cargo
-gates [ci.yml](.github/workflows/ci.yml) runs are:
+[tools/gate.sh](tools/gate.sh) is the gate: it holds every command a pull
+request must pass and the version of every tool those commands use.
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo clippy --target wasm32-unknown-unknown --lib -- -D warnings
-cargo test --no-fail-fast
-worker-build --release
+tools/gate.sh           # every step
+tools/gate.sh --list    # the steps
+tools/gate.sh clippy    # one step
 ```
 
-[.github/workflows/ci.yml](.github/workflows/ci.yml) runs `test`, `fmt`, `clippy`,
-`wasm32` and `worker` on PR heads and main pushes. It also checks host clippy
-and generates the chain-event witness before running every compiled-Worker
-script. Those scripts in [tests](tests) cover bootstrap, link repair, E5 push,
-event/SSE delivery, health and the outbound fallback rules. The event test
-requires the generated witness; the bootstrap test obtains bulk header fixtures.
-Host tests alone do not establish the compiled Worker's behavior.
+It needs git, python3 and rustup, with the Rust version named at the top of the
+script, its wasm32 target, rustfmt and Clippy; the `worker` step also needs Node
+and npm. It installs the other tools itself, under the target directory.
+
+[.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
+each, on pull requests, on main and on a release tag. A pull request that changes
+only documents (this page, the changelog, the north star, the pages of `docs/`)
+builds nothing, and every check still reports; `scrub`, which looks for
+identifiers, keys and tokens, runs on all of them.
+
+The `worker` step writes the chain-event witness, then runs every script of
+[tests](tests) against the compiled Worker. The scripts cover bootstrap, link
+repair, E5 push, event/SSE delivery, health and the outbound fallback rules. The
+event test requires the generated witness; the bootstrap test downloads bulk
+header fixtures. Host tests alone do not establish the compiled Worker's
+behavior.
 
 ## Releases
 

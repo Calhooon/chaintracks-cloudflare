@@ -1,0 +1,166 @@
+#!/usr/bin/env bash
+# The gate: every command a pull request must pass, each written here and nowhere else.
+#   tools/gate.sh                  every step, in the order of --list; stops at the first that fails
+#   tools/gate.sh <step> [step]    those steps alone; each hosted job runs the step of its own name
+#   tools/gate.sh --list           the steps
+#   tools/gate.sh --plan <step>    what a hosted job reads first, as name=value lines (see plan below)
+# It needs git, python3, rustup, and for `worker` Node and npm. The other tools are installed at the
+# versions below into GATE_TOOLS (default: gate-tools in the target directory), never into ~/.cargo.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# The pinned versions: a change here moves the desk, the hosted jobs and their caches together.
+RUST=1.95.0
+NODE=22 # the hosted jobs' Node; at a desk, this or a later one
+NEXTEST=0.9.150
+WORKER_BUILD=0.7.5 # goes with the worker crate in Cargo.lock
+MINIFLARE=4.20260426.0
+
+STEPS=(scrub fmt clippy test wasm32 worker)
+
+# The documents: a pull request that changes nothing else builds nothing. An allow list, so a file
+# it does not name builds. No test and no build reads one of these.
+DOCS='^(README|CHANGELOG|NORTH-STAR)\.md$|^docs/[^/]+\.md$'
+
+export RUSTUP_TOOLCHAIN=$RUST
+mkdir -p "${CARGO_TARGET_DIR:=target}"
+CARGO_TARGET_DIR=$(cd "$CARGO_TARGET_DIR" && pwd)
+export CARGO_TARGET_DIR
+TOOLS=${GATE_TOOLS:-$CARGO_TARGET_DIR/gate-tools}
+
+# The steps.
+
+# The tree, and the lines added since the base: a pull request's or a push's base (BASE_SHA), the
+# previous release on a tag, origin/main at a desk; the whole history where that base is not here.
+step_scrub() {
+  local base=${BASE_SHA-origin/main}
+  if [ "${REF_TYPE:-}" = tag ]; then
+    base=--tag
+  elif [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+    base=--all
+  fi
+  tools/scrub.sh "$base"
+}
+
+step_fmt() {
+  cargo fmt --all -- --check
+}
+
+# The host's build covers all targets; wasm32's covers the library, as the tests are native.
+step_clippy() {
+  cargo clippy --locked --all-targets --all-features -- -D warnings
+  cargo clippy --locked --all-features --target wasm32-unknown-unknown --lib -- -D warnings
+}
+
+step_test() {
+  install_nextest
+  "$TOOLS/bin/cargo-nextest" nextest run --locked --no-fail-fast
+  cargo test --locked --doc
+}
+
+step_wasm32() {
+  build_worker
+}
+
+# This repository's own: the compiled Worker under miniflare, with the recorded chain events.
+step_worker() {
+  build_worker
+  install_nextest
+  install_miniflare
+  local witness=$CARGO_TARGET_DIR/chain-events.json feed script
+  rm -f "$witness"
+  LANE32_WITNESS_FILE=$witness "$TOOLS/bin/cargo-nextest" nextest run --locked --no-fail-fast --lib \
+    -E 'test(=chain_event_tests::scenario_announced_nobody_hears_has_a_versioned_reorg)'
+  test -s "$witness"
+  export MINIFLARE_MODULE=$TOOLS/node/node_modules/miniflare/dist/src/index.js
+  # worker_events.mjs runs both chain-event feeds itself; the others run under each.
+  node tests/worker_events.mjs "$witness"
+  for feed in 1 2; do
+    for script in tests/worker_*.mjs; do
+      [ "$script" = tests/worker_events.mjs ] && continue
+      CHAIN_EVENT_FEED=$feed node "$script"
+    done
+  done
+}
+
+# What the steps share.
+
+# The release build, which must leave every tracked file as it found it.
+build_worker() {
+  local before after
+  before=$(git diff HEAD | git hash-object --stdin)
+  install_worker_build
+  "$TOOLS/bin/worker-build" --release --locked
+  after=$(git diff HEAD | git hash-object --stdin)
+  if [ "$before" != "$after" ]; then
+    git diff HEAD
+    echo 'gate: the build changed a tracked file' >&2
+    return 1
+  fi
+}
+
+# cargo install does nothing where the version asked for is already there.
+install_nextest() { cargo install --locked --root "$TOOLS" "cargo-nextest@$NEXTEST"; }
+install_worker_build() { cargo install --locked --root "$TOOLS" "worker-build@$WORKER_BUILD"; }
+install_miniflare() {
+  local have
+  have=$(node -p 'require(process.argv[1]).version' "$TOOLS/node/node_modules/miniflare/package.json" 2>/dev/null || true)
+  if [ "$have" = "$MINIFLARE" ]; then
+    echo "gate: miniflare $MINIFLARE is already installed"
+  else
+    npm install --prefix "$TOOLS/node" --no-save --package-lock=false "miniflare@$MINIFLARE"
+  fi
+}
+
+# For a hosted job: the versions its setup installs, the key of its tools' cache (their names and
+# versions), and docs_only=true where the job has nothing to build.
+plan() {
+  local tools=
+  case $1 in
+    test) tools=-nextest-$NEXTEST ;;
+    wasm32) tools=-worker-build-$WORKER_BUILD ;;
+    worker) tools=-nextest-$NEXTEST-worker-build-$WORKER_BUILD-miniflare-$MINIFLARE ;;
+  esac
+  echo "rust=$RUST"
+  echo "node=$NODE"
+  echo "tools=gate-tools-$(uname -s)-$(uname -m)$tools"
+  if docs_only; then
+    echo 'docs_only=true'
+    echo "gate: only documents changed; $1 has nothing to build" >&2
+  else
+    echo 'docs_only=false'
+    echo "gate: $1 runs" >&2
+  fi
+}
+
+# True only for a pull request's merge commit whose every changed file is a document. A rename
+# counts as both its names, and whatever cannot be read counts as a change that builds.
+docs_only() {
+  local changed other=0
+  [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || return 1
+  git rev-parse --quiet --verify 'HEAD^2' >/dev/null || return 1
+  changed=$(git diff --name-only --no-renames 'HEAD^1' HEAD) || return 1
+  [ -n "$changed" ] || return 1
+  grep -qvE "$DOCS" <<<"$changed" || other=$?
+  [ "$other" -eq 1 ] # 1: no line outside the list; 0: there is one; 2: grep failed
+}
+
+known() {
+  case " ${STEPS[*]} " in
+    *" ${1:-none} "*) ;;
+    *) echo "gate: no step '${1:-}'; the steps are: ${STEPS[*]}" >&2; exit 64 ;;
+  esac
+}
+
+case ${1:-} in
+  --list) printf '%s\n' "${STEPS[@]}"; exit ;;
+  --plan) known "${2:-}"; plan "$2"; exit ;;
+esac
+[ $# -gt 0 ] || set -- "${STEPS[@]}"
+for step in "$@"; do known "$step"; done
+for step in "$@"; do
+  echo "gate: $step"
+  SECONDS=0
+  "step_$step"
+  echo "gate: $step passed in ${SECONDS}s"
+done

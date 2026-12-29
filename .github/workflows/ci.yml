@@ -1,5 +1,7 @@
-# Shared Worker gate: PR head, read-only token, pinned Rust, cached cargo.
-# Host clippy covers all targets; wasm clippy covers libraries because SQLite dev tests are native.
+# The gate of a pull request, of main and of a release tag (release.yml calls this file).
+# Each job sets its tools up and runs the step of its own name in tools/gate.sh, where every command
+# and every pinned version stands. A pull request that changes only documents still starts every
+# job, so every check reports; `docs_only` then skips all that follows the plan. `scrub` always runs.
 name: ci
 'on':
   pull_request: null
@@ -9,108 +11,139 @@ name: ci
     - main
 permissions:
   contents: read
+# A newer push to a pull request cancels its older run. Any other run has a group of its own: in a
+# shared one a waiting run is dropped when a newer one arrives.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   CARGO_TERM_COLOR: always
+  GATE_TOOLS: /home/runner/gate-tools
 jobs:
   test:
     name: test
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
       with:
-        toolchain: 1.95.0
+        fetch-depth: 2 # the merge commit and its parents, for the plan
+    - id: plan
+      run: tools/gate.sh --plan test >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
+      if: steps.plan.outputs.docs_only != 'true'
+      with:
+        toolchain: ${{ steps.plan.outputs.rust }}
         components: rustfmt, clippy
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: steps.plan.outputs.docs_only != 'true'
       with:
         workspaces: . -> target
-    - run: cargo test --locked --no-fail-fast
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.plan.outputs.docs_only != 'true'
+      with:
+        path: ${{ env.GATE_TOOLS }}
+        key: ${{ steps.plan.outputs.tools }}
+    - run: tools/gate.sh test
+      if: steps.plan.outputs.docs_only != 'true'
   fmt:
     name: fmt
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
       with:
-        toolchain: 1.95.0
+        fetch-depth: 2 # the merge commit and its parents, for the plan
+    - id: plan
+      run: tools/gate.sh --plan fmt >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
+      if: steps.plan.outputs.docs_only != 'true'
+      with:
+        toolchain: ${{ steps.plan.outputs.rust }}
         components: rustfmt, clippy
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: steps.plan.outputs.docs_only != 'true'
       with:
         workspaces: . -> target
-    - run: cargo fmt --all -- --check
+    - run: tools/gate.sh fmt
+      if: steps.plan.outputs.docs_only != 'true'
   clippy:
     name: clippy
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
       with:
-        toolchain: 1.95.0
+        fetch-depth: 2 # the merge commit and its parents, for the plan
+    - id: plan
+      run: tools/gate.sh --plan clippy >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
+      if: steps.plan.outputs.docs_only != 'true'
+      with:
+        toolchain: ${{ steps.plan.outputs.rust }}
         components: rustfmt, clippy
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: steps.plan.outputs.docs_only != 'true'
       with:
         workspaces: . -> target
-    - run: cargo clippy --locked --all-targets -- -D warnings
-    - run: cargo clippy --locked --target wasm32-unknown-unknown --lib -- -D warnings
+    - run: tools/gate.sh clippy
+      if: steps.plan.outputs.docs_only != 'true'
   wasm32:
     name: wasm32
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
       with:
-        toolchain: 1.95.0
+        fetch-depth: 2 # the merge commit and its parents, for the plan
+    - id: plan
+      run: tools/gate.sh --plan wasm32 >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
+      if: steps.plan.outputs.docs_only != 'true'
+      with:
+        toolchain: ${{ steps.plan.outputs.rust }}
         components: rustfmt, clippy
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: steps.plan.outputs.docs_only != 'true'
       with:
         workspaces: . -> target
-    - run: cargo install worker-build@0.7.5 --locked
-    - run: worker-build --release --locked
-    - run: git diff --exit-code
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.plan.outputs.docs_only != 'true'
+      with:
+        path: ${{ env.GATE_TOOLS }}
+        key: ${{ steps.plan.outputs.tools }}
+    - run: tools/gate.sh wasm32
+      if: steps.plan.outputs.docs_only != 'true'
   worker:
-    env:
-      # the bootstrap witness caches its two bulk files under the target dir (tests/worker_bootstrap.mjs)
-      CARGO_TARGET_DIR: ${{ github.workspace }}/target
     name: worker
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
       with:
-        toolchain: 1.95.0
+        fetch-depth: 2 # the merge commit and its parents, for the plan
+    - id: plan
+      run: tools/gate.sh --plan worker >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
+      if: steps.plan.outputs.docs_only != 'true'
+      with:
+        toolchain: ${{ steps.plan.outputs.rust }}
         components: rustfmt, clippy
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: steps.plan.outputs.docs_only != 'true'
       with:
         workspaces: . -> target
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      if: steps.plan.outputs.docs_only != 'true'
       with:
-        node-version: '22'
-    - run: cargo install worker-build@0.7.5 --locked
-    - run: worker-build --release --locked
-    - run: git diff --exit-code
-    - run: npm install --prefix "$RUNNER_TEMP/worker-gate-node" --no-save --package-lock=false miniflare@4.20260426.0
-    - run: |
-        export MINIFLARE_MODULE="$RUNNER_TEMP/worker-gate-node/node_modules/miniflare/dist/src/index.js"
-        export LANE32_WITNESS_FILE="$RUNNER_TEMP/chain-events.json"
-        rm -f "$LANE32_WITNESS_FILE"
-        cargo test --locked --lib chain_event_tests::scenario_announced_nobody_hears_has_a_versioned_reorg --no-fail-fast -- --exact
-        test -s "$LANE32_WITNESS_FILE"
-        # worker_events.mjs runs both chain-event feeds itself; the others run under each.
-        node tests/worker_events.mjs "$LANE32_WITNESS_FILE" || exit
-        for feed in 1 2; do
-          for test in tests/worker_*.mjs; do
-            [ "$test" = tests/worker_events.mjs ] && continue
-            CHAIN_EVENT_FEED=$feed node "$test" || exit
-          done
-        done
+        node-version: ${{ steps.plan.outputs.node }}
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.plan.outputs.docs_only != 'true'
+      with:
+        path: ${{ env.GATE_TOOLS }}
+        key: ${{ steps.plan.outputs.tools }}
+    - run: tools/gate.sh worker
+      if: steps.plan.outputs.docs_only != 'true'
   scrub:
     name: scrub
     runs-on: ubuntu-latest
@@ -122,11 +155,4 @@ jobs:
       env:
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
         REF_TYPE: ${{ github.ref_type }}
-      run: |
-        base="${BASE_SHA:-}"
-        if [ "${REF_TYPE:-}" = tag ]; then
-          base=--tag
-        elif [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-          base=--all
-        fi
-        tools/scrub.sh "$base"
+      run: tools/gate.sh scrub
