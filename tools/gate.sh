@@ -24,6 +24,7 @@ STEPS=(scrub fmt clippy test wasm32 worker)
 # allow list, so a file it does not name builds. No test and no build reads one of these. A change
 # of this list, or of docs_only below, counts once it is on the default branch.
 DOCS='^(README|CHANGELOG|NORTH-STAR)\.md$|^docs/[^/]+\.md$'
+DOCS="$DOCS|^LICENSE$"
 
 # The steps.
 
