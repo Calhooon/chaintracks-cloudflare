@@ -276,6 +276,32 @@ async fn a_rung_tip_this_service_has_not_checked_is_marked_so() {
     assert!(unobserved.iter().all(|t| t.hash.is_none() && !t.checked));
 }
 
+/// `checked` is `true` only for a header on the active chain: the tip of a
+/// stored branch that is not active reads `false` with its work and time
+/// present, and the two rungs change places when that branch becomes the
+/// active one. To red: mark every tip whose header is stored checked.
+#[tokio::test]
+async fn a_rung_tip_held_off_the_active_chain_is_not_checked() {
+    async fn marks(db: &SqliteDb, name: &str) -> (bool, bool, bool) {
+        let tips = crate::rungs::read(db).await.unwrap();
+        let tip = tips.iter().find(|t| t.name == name).unwrap();
+        (tip.chain_work.is_some(), tip.is_active, tip.checked)
+    }
+    let (db, a, b) = stored_fork().await;
+    let named = [
+        observed("woc", Some(&a[4]), 1),
+        observed("arcade", Some(&b[4]), 1),
+    ];
+    crate::rungs::record(&db, &named, 3).await.unwrap();
+    assert_eq!(marks(&db, "woc").await, (true, true, true));
+    assert_eq!(marks(&db, "arcade").await, (true, false, false));
+
+    let next = header(b[4].height + 1, "split b 5", &b[4].hash);
+    insert_header(&db, regtest(), &next).await.unwrap();
+    assert_eq!(marks(&db, "woc").await, (true, false, false));
+    assert_eq!(marks(&db, "arcade").await, (true, true, true));
+}
+
 #[tokio::test]
 async fn split_snapshot_and_journal_commit_together() {
     let (db, a, b) = stored_fork().await;
