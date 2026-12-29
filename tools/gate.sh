@@ -3,12 +3,13 @@
 #   tools/gate.sh                  every step, in the order of --list; stops at the first that fails
 #   tools/gate.sh <step> [step]    those steps alone; each hosted job runs the step of its own name
 #   tools/gate.sh --list           the steps
-#   tools/gate.sh --plan <step>    what a hosted job reads first, as name=value lines (see plan below)
+#   tools/gate.sh --plan <step>    the versions a hosted job sets up, as name=value lines
+#   tools/gate.sh --docs-only      true where a hosted job has nothing to build, else false; a job
+#                                  asks the copy its pull request is to merge into, not its own
 # It needs git, python3, rustup, and for `worker` Node and npm. The other tools are installed at the
 # versions below into GATE_TOOLS (an absolute path; default: gate-tools in the target directory),
 # never into ~/.cargo.
 set -euo pipefail
-cd "$(dirname "$0")/.."
 
 # The pinned versions: a change here moves the desk, the hosted jobs and their caches together.
 RUST=1.95.0
@@ -19,8 +20,9 @@ MINIFLARE=4.20260426.0
 
 STEPS=(scrub fmt clippy test wasm32 worker)
 
-# The documents: a pull request to the default branch that changes nothing else builds nothing. An allow list, so a file
-# it does not name builds. No test and no build reads one of these.
+# The documents: a pull request to the default branch that changes nothing else builds nothing. An
+# allow list, so a file it does not name builds. No test and no build reads one of these. A change
+# of this list, or of docs_only below, counts once it is on the default branch.
 DOCS='^(README|CHANGELOG|NORTH-STAR)\.md$|^docs/[^/]+\.md$'
 
 # The steps.
@@ -107,8 +109,8 @@ install_miniflare() {
   fi
 }
 
-# For a hosted job: the versions its setup installs, the key of its tools' cache (their names and
-# versions), and docs_only=true where the job has nothing to build.
+# For a hosted job: the versions its setup installs and the key of its tools' cache (their names and
+# versions).
 plan() {
   local tools=
   case $1 in
@@ -119,13 +121,6 @@ plan() {
   echo "rust=$RUST"
   echo "node=$NODE"
   echo "tools=gate-tools-$(uname -s)-$(uname -m)$tools"
-  if docs_only; then
-    echo 'docs_only=true'
-    echo "gate: only documents changed; $1 has nothing to build" >&2
-  else
-    echo 'docs_only=false'
-    echo "gate: $1 runs" >&2
-  fi
 }
 
 # True only for the merge commit of a pull request to the default branch (DEFAULT_BRANCH, which the
@@ -150,6 +145,13 @@ known() {
   esac
 }
 
+# Before the cd: a hosted job runs this one from a copy that is in no folder.
+if [ "${1:-}" = --docs-only ]; then
+  if docs_only; then echo true; else echo false; fi
+  exit
+fi
+
+cd "$(dirname "$0")/.."
 case ${1:-} in
   --list) printf '%s\n' "${STEPS[@]}"; exit ;;
   --plan) known "${2:-}"; plan "$2"; exit ;;

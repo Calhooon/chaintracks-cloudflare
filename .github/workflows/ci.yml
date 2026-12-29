@@ -1,7 +1,7 @@
 # The gate of a pull request, of main and of a release tag (release.yml calls this file).
 # Each job sets its tools up and runs the step of its own name in tools/gate.sh, where every command
 # and every pinned version stands. A pull request to the default branch that changes only documents
-# still starts every job, so every check reports; `docs_only` then skips all that follows the plan.
+# still starts every job, so every check reports; the `docs` step then skips all that follows it.
 # `scrub` always runs.
 name: ci
 'on':
@@ -28,124 +28,146 @@ jobs:
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
-        fetch-depth: 2 # the merge commit and its parents, for the plan
+        fetch-depth: 2 # the merge commit and its parents, for the docs step
+    # Whether only documents changed is answered by the default branch's copy of the script, the
+    # first parent of the merge commit. No copy there, a failure, or any answer but `true` builds.
+    - &docs
+      id: docs
+      shell: bash
+      run: |
+        only=false
+        if [ -n "$DEFAULT_BRANCH" ] && [ "$GITHUB_BASE_REF" = "$DEFAULT_BRANCH" ] &&
+          answer=$(git cat-file blob 'HEAD^1:tools/gate.sh' | bash -s -- --docs-only) &&
+          [ "$answer" = true ]; then
+          only=true
+        fi
+        echo "only=$only" | tee -a "$GITHUB_OUTPUT"
     - id: plan
+      if: steps.docs.outputs.only != 'true'
       run: tools/gate.sh --plan test >> "$GITHUB_OUTPUT"
     - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         toolchain: ${{ steps.plan.outputs.rust }}
         components: rustfmt, clippy
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         workspaces: . -> target
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         path: ${{ env.GATE_TOOLS }}
         key: ${{ steps.plan.outputs.tools }}
     - run: tools/gate.sh test
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
   fmt:
     name: fmt
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
-        fetch-depth: 2 # the merge commit and its parents, for the plan
+        fetch-depth: 2 # the merge commit and its parents, for the docs step
+    - *docs
     - id: plan
+      if: steps.docs.outputs.only != 'true'
       run: tools/gate.sh --plan fmt >> "$GITHUB_OUTPUT"
     - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         toolchain: ${{ steps.plan.outputs.rust }}
         components: rustfmt, clippy
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         workspaces: . -> target
     - run: tools/gate.sh fmt
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
   clippy:
     name: clippy
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
-        fetch-depth: 2 # the merge commit and its parents, for the plan
+        fetch-depth: 2 # the merge commit and its parents, for the docs step
+    - *docs
     - id: plan
+      if: steps.docs.outputs.only != 'true'
       run: tools/gate.sh --plan clippy >> "$GITHUB_OUTPUT"
     - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         toolchain: ${{ steps.plan.outputs.rust }}
         components: rustfmt, clippy
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         workspaces: . -> target
     - run: tools/gate.sh clippy
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
   wasm32:
     name: wasm32
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
-        fetch-depth: 2 # the merge commit and its parents, for the plan
+        fetch-depth: 2 # the merge commit and its parents, for the docs step
+    - *docs
     - id: plan
+      if: steps.docs.outputs.only != 'true'
       run: tools/gate.sh --plan wasm32 >> "$GITHUB_OUTPUT"
     - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         toolchain: ${{ steps.plan.outputs.rust }}
         components: rustfmt, clippy
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         workspaces: . -> target
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         path: ${{ env.GATE_TOOLS }}
         key: ${{ steps.plan.outputs.tools }}
     - run: tools/gate.sh wasm32
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
   worker:
     name: worker
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
-        fetch-depth: 2 # the merge commit and its parents, for the plan
+        fetch-depth: 2 # the merge commit and its parents, for the docs step
+    - *docs
     - id: plan
+      if: steps.docs.outputs.only != 'true'
       run: tools/gate.sh --plan worker >> "$GITHUB_OUTPUT"
     - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         toolchain: ${{ steps.plan.outputs.rust }}
         components: rustfmt, clippy
         targets: wasm32-unknown-unknown
     - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         workspaces: . -> target
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         node-version: ${{ steps.plan.outputs.node }}
     - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
       with:
         path: ${{ env.GATE_TOOLS }}
         key: ${{ steps.plan.outputs.tools }}
     - run: tools/gate.sh worker
-      if: steps.plan.outputs.docs_only != 'true'
+      if: steps.docs.outputs.only != 'true'
   scrub:
     name: scrub
     runs-on: ubuntu-latest
