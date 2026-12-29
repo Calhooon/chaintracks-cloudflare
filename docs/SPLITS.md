@@ -30,9 +30,10 @@ null hash, height, work and times, with `isActive: false` and
 verification ceiling has null work and header time, `isActive: false` and
 `checked: false`. A stored, linked tip off the active chain has its work and
 header time, with `isActive: false` and `checked: false`. Work is never
-copied from a provider. The D1 sync table has one row per configured rung; a view joins current header work and active membership,
-so a later reorg cannot leave stale flags on `/getInfo`. Removed rungs are
-pruned on the next poll. Existing `lastSeenHeight` semantics are unchanged.
+copied from a provider. The D1 sync table has one row per configured rung;
+a view joins current header work and active membership, so a later reorg
+cannot leave stale flags on `/getInfo`. Removed rungs are pruned on the next
+poll. Existing `lastSeenHeight` semantics are unchanged.
 
 Each poll still asks every ladder rung for its tip. After normal catch-up,
 any advertised tip absent from the store is requested from that rung and
