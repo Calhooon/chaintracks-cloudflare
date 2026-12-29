@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.9.0] - 2026-12-29
+
+- **bsv-rs 0.12.1.** The requirement is `0.12.1` (a caret requirement, `default-features = false`, `features = ["block"]`). What the Worker calls of it (the header frame, the compact target and chain work, the proof-of-work check, the difficulty rule, sha256, `Hash32` and `U256`) keeps its signatures.
+- `/health`'s `build` and `/getInfo`'s `packages` name 0.12.1, the version the lock carries.
+- A caller meets what it met before. No migration is added and `wrangler.toml` does not change.
+- No other dependency's requirement moves.
+
 ## [0.8.5] - 2026-12-27
 
 - A kept answer's address is made of checked parts: a height or a count in decimal digits; a root and a hash of exactly 64 hexadecimal characters, in lower case.
