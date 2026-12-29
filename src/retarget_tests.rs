@@ -706,27 +706,23 @@ async fn the_served_height_is_the_current_height_at_every_step_of_a_bulk_write()
         (info.served_height, tip)
     }
     for complete in [true, false] {
-        let mut rows = vec![regtest_genesis()];
-        for h in 1..=5u32 {
-            let parent = rows.last().unwrap().hash.clone();
-            rows.push(header(h, &format!("legacy {h}"), &parent));
+        let db = SqliteDb::migrated();
+        let below = header(H - 1, "below the tip", &"1".repeat(64));
+        let first = header(H, "the first row at the tip", &below.hash);
+        let second = header(H, "the second row at the tip", &below.hash);
+        for h in [&below, &first, &second] {
+            insert_header(&db, regtest(), h).await.unwrap();
         }
-        let db = legacy_store(&rows).await;
-        revalidate_step(&db, &ChainParams::regtest(), 100)
-            .await
+        db.conn()
+            .execute("UPDATE headers SET is_active = 1", [])
             .unwrap();
-        let second = header(5, "a second row at 5", &rows[4].hash);
-        insert_header(&db, regtest(), &second).await.unwrap();
         db.conn()
             .execute(
-                "UPDATE headers SET is_active = 1 WHERE hash = ?1",
-                [&second.hash],
+                "UPDATE sync_state SET validation_complete = ?1, validated_height = ?2",
+                rusqlite::params![complete, H],
             )
             .unwrap();
-        db.conn()
-            .execute("UPDATE sync_state SET validation_complete = ?1", [complete])
-            .unwrap();
-        let both = (Some(5), Some(5));
+        let both = (Some(H), Some(H));
         assert_eq!(heights(&db).await, both, "two active rows, {complete}");
         let swept = crate::storage::dedupe_active_heights(&db).await.unwrap();
         assert_eq!(swept, 1);
