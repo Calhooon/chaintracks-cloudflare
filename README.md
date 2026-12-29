@@ -46,9 +46,9 @@ bytes is 400 `ERR_INVALID_HEIGHTS`.
 
 | field | says |
 |---|---|
-| `servedHeight` | the height of the tip this service serves, every header up to it checked; absent while it serves nothing |
+| `servedHeight` | the height of the tip this service serves, the height `/currentHeight` answers; absent while it serves nothing |
 | `heightLive` | the height of the stored tip, the reference's meaning; above `servedHeight` only while the stored chain is re-validated (`validationComplete: false`) |
-| `rungTips[].checked` | `true`: this service holds the header that courier named, linked to its parent and within the checked heights. `false`: the row's hash and height are the courier's claim alone |
+| `rungTips[].checked` | `true`: the header that courier named is on this service's active chain, at or below the checked height. `false`: anything else: the courier's claim alone, or a header this service holds that is not on its checked active chain |
 | `lastSeenHeight` | the highest height a courier answered, a claim; `liveLagBlocks` is counted from it |
 
 ## Freshness on `/getInfo`
