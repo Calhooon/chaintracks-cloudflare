@@ -5,7 +5,8 @@
 #   tools/gate.sh --list           the steps
 #   tools/gate.sh --plan <step>    what a hosted job reads first, as name=value lines (see plan below)
 # It needs git, python3, rustup, and for `worker` Node and npm. The other tools are installed at the
-# versions below into GATE_TOOLS (default: gate-tools in the target directory), never into ~/.cargo.
+# versions below into GATE_TOOLS (an absolute path; default: gate-tools in the target directory),
+# never into ~/.cargo.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
