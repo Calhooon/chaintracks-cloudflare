@@ -372,7 +372,8 @@ pub async fn get_info(db: &impl HeaderDb, chain: &Chain) -> worker::Result<Chain
     let count: Option<CountRow> = Query::new(SQL_COUNT_HEADERS).first(db).await?;
     let header_count = count.map(|c| c.cnt.unwrap_or(0.0) as u64).unwrap_or(0);
 
-    let tip_height = get_chain_tip_height(db).await?;
+    let stored_tip = find_chain_tip(db).await?.map(|t| t.height);
+    let tip_height = stored_tip.unwrap_or(0);
 
     // Freshness from sync_state (audit M6): the table is written on every
     // successful sync but was never read by any endpoint ; staleness was
@@ -464,7 +465,8 @@ pub async fn get_info(db: &impl HeaderDb, chain: &Chain) -> worker::Result<Chain
     let live_lag_blocks = last_seen_height.map(|seen| seen.saturating_sub(tip_height));
     // P0-4: the re-validation, loud on a read fault like the others (a
     // missing column names migration 0008 in `syncSchemaFault`).
-    let (validation, served_height) = match read_validation_and_served_height(db).await {
+    let (validation, served_height) = match read_validation_and_served_height(db, stored_tip).await
+    {
         Ok((v, served)) => (Some(v), served),
         Err(e) => {
             log_error!(
@@ -2086,9 +2088,11 @@ pub async fn served_ceiling_and_tip(db: &impl HeaderDb) -> worker::Result<(Ceili
 }
 
 /// The re-validation state and the served tip's height in that one read
-/// (`/getInfo`): `servedHeight` is the height of [`served_tip`].
+/// (`/getInfo`): `servedHeight` is chosen as [`served_tip`] chooses, the
+/// stored tip where the ceiling admits it, else the view's row under it.
 async fn read_validation_and_served_height(
     db: &impl HeaderDb,
+    stored_tip: Option<u32>,
 ) -> worker::Result<(ValidationState, Option<u32>)> {
     #[derive(serde::Deserialize)]
     struct Row {
@@ -2106,7 +2110,14 @@ async fn read_validation_and_served_height(
         fault: row.validation_fault,
         complete: row.validation_complete.unwrap_or(0.0) as i64 == 1,
     };
-    Ok((state, row.tip_height.map(|h| h as u32)))
+    let served = match state.validated_height {
+        _ if state.complete => stored_tip,
+        Some(c) => stored_tip
+            .filter(|h| *h <= c)
+            .or(row.tip_height.map(|h| h as u32)),
+        None => None,
+    };
+    Ok((state, served))
 }
 
 /// The served headers at the heights of a JSON array (one bind), under the

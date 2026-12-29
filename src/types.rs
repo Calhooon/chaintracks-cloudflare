@@ -326,9 +326,9 @@ pub struct ChaintracksInfo {
     pub validation_complete: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation_fault: Option<String>,
-    /// The height of the tip the routes serve (`storage::served_tip`), every
-    /// row up to it checked: `heightLive` once `validationComplete`, before
-    /// that at most `validatedHeight`. Absent while nothing is served.
+    /// The height of the tip the routes serve (`storage::served_tip`):
+    /// `heightLive` once `validationComplete`, before that at most
+    /// `validatedHeight`. Absent while nothing is served.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub served_height: Option<u32>,
 }
