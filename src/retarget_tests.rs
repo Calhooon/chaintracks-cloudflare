@@ -691,6 +691,55 @@ async fn get_info_during_a_re_validation_tells_the_height_served_from_the_height
     assert_eq!(heights(&db).await, (true, Some(20)));
 }
 
+/// `servedHeight` is the height `/currentHeight` answers at every step of a
+/// bulk write: with two rows active at the tip's height, between the sweep
+/// that settles the height and the choice of the tip after it, and after
+/// both; on a re-validated store and under a ceiling. To red: answer the
+/// height of the active tip row alone.
+#[tokio::test]
+async fn the_served_height_is_the_current_height_at_every_step_of_a_bulk_write() {
+    async fn heights(db: &SqliteDb) -> (Option<u32>, Option<u32>) {
+        let info = crate::storage::get_info(db, &crate::types::Chain::Main)
+            .await
+            .unwrap();
+        let tip = served_tip(db).await.unwrap().map(|t| t.height);
+        (info.served_height, tip)
+    }
+    for complete in [true, false] {
+        let mut rows = vec![regtest_genesis()];
+        for h in 1..=5u32 {
+            let parent = rows.last().unwrap().hash.clone();
+            rows.push(header(h, &format!("legacy {h}"), &parent));
+        }
+        let db = legacy_store(&rows).await;
+        revalidate_step(&db, &ChainParams::regtest(), 100)
+            .await
+            .unwrap();
+        let second = header(5, "a second row at 5", &rows[4].hash);
+        insert_header(&db, regtest(), &second).await.unwrap();
+        db.conn()
+            .execute(
+                "UPDATE headers SET is_active = 1 WHERE hash = ?1",
+                [&second.hash],
+            )
+            .unwrap();
+        db.conn()
+            .execute("UPDATE sync_state SET validation_complete = ?1", [complete])
+            .unwrap();
+        let both = (Some(5), Some(5));
+        assert_eq!(heights(&db).await, both, "two active rows, {complete}");
+        let swept = crate::storage::dedupe_active_heights(&db).await.unwrap();
+        assert_eq!(swept, 1);
+        let tip = crate::storage::find_chain_tip(&db).await.unwrap().unwrap();
+        assert!(!tip.is_active, "the tip row is not the one kept");
+        assert_eq!(heights(&db).await, both, "the height settled, {complete}");
+        crate::storage::update_chain_tip_to_highest(&db)
+            .await
+            .unwrap();
+        assert_eq!(heights(&db).await, both, "the tip chosen, {complete}");
+    }
+}
+
 /// A reorg below the cursor while the pass runs: the cursor steps back to
 /// the fork and the new branch is passed.
 #[tokio::test]
