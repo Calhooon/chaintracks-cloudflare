@@ -19,7 +19,7 @@ MINIFLARE=4.20260426.0
 
 STEPS=(scrub fmt clippy test wasm32 worker)
 
-# The documents: a pull request that changes nothing else builds nothing. An allow list, so a file
+# The documents: a pull request to the default branch that changes nothing else builds nothing. An allow list, so a file
 # it does not name builds. No test and no build reads one of these.
 DOCS='^(README|CHANGELOG|NORTH-STAR)\.md$|^docs/[^/]+\.md$'
 
@@ -128,11 +128,14 @@ plan() {
   fi
 }
 
-# True only for a pull request's merge commit whose every changed file is a document. A rename
-# counts as both its names, and whatever cannot be read counts as a change that builds.
+# True only for the merge commit of a pull request to the default branch (DEFAULT_BRANCH, which the
+# workflow takes from the event) whose every changed file is a document. A rename counts as both
+# its names, and whatever is missing or cannot be read counts as a change that builds.
 docs_only() {
   local changed other=0
   [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || return 1
+  [ -n "${DEFAULT_BRANCH:-}" ] || return 1
+  [ "${GITHUB_BASE_REF:-}" = "$DEFAULT_BRANCH" ] || return 1
   git rev-parse --quiet --verify 'HEAD^2' >/dev/null || return 1
   changed=$(git diff --name-only --no-renames 'HEAD^1' HEAD) || return 1
   [ -n "$changed" ] || return 1

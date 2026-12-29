@@ -1,7 +1,8 @@
 # The gate of a pull request, of main and of a release tag (release.yml calls this file).
 # Each job sets its tools up and runs the step of its own name in tools/gate.sh, where every command
-# and every pinned version stands. A pull request that changes only documents still starts every
-# job, so every check reports; `docs_only` then skips all that follows the plan. `scrub` always runs.
+# and every pinned version stands. A pull request to the default branch that changes only documents
+# still starts every job, so every check reports; `docs_only` then skips all that follows the plan.
+# `scrub` always runs.
 name: ci
 'on':
   pull_request: null
@@ -19,6 +20,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   GATE_TOOLS: /home/runner/gate-tools
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 jobs:
   test:
     name: test

@@ -218,10 +218,11 @@ script, its wasm32 target, rustfmt and Clippy; the `worker` step also needs Node
 and npm. It installs the other tools itself, under the target directory.
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
-each, on pull requests, on main and on a release tag. A pull request that changes
-only documents (this page, the changelog, the north star, the pages of `docs/`)
-builds nothing, and every check still reports; `scrub`, which looks for
-identifiers, keys and tokens, runs on all of them.
+each, on pull requests, on main and on a release tag. A pull request to main that
+changes only documents (this page, the changelog, the north star, the pages of
+`docs/`) builds nothing, and every check still reports; every other pull request
+builds whole. `scrub`, which looks for identifiers, keys and tokens, runs on all
+of them.
 
 The `worker` step writes the chain-event witness, then runs every script of
 [tests](tests) against the compiled Worker. The scripts cover bootstrap, link
