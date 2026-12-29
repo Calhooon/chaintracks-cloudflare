@@ -217,13 +217,14 @@ async fn failed_unknown_and_late_observations_do_not_resolve_a_split() {
     );
 }
 
-/// `/getInfo` tells a tip this service has checked from one a courier only
-/// named: a tip whose header no courier serves keeps the courier's hash and
-/// height, marked `checked: false`; so does a stored one beside the active
-/// chain or above the heights the re-validation has passed, and a rung not
-/// observed yet. To red: mark every observed rung checked.
+/// `/getInfo` tells a tip a courier only named from a header held here by
+/// `chainWork` and `isActive`: a tip whose header no courier serves keeps the
+/// courier's hash and height with no work; stored beside the active chain it
+/// has work and is not active; on the active chain it is both; above the
+/// heights the re-validation has passed, and on a rung not observed yet, it
+/// is neither. To red: drop the ceiling from the view `sync_rung_headers`.
 #[tokio::test]
-async fn a_rung_tip_this_service_has_not_checked_is_marked_so() {
+async fn a_rung_tip_only_a_courier_names_has_no_chain_work() {
     async fn rung(db: &SqliteDb, name: &str) -> serde_json::Value {
         let info = serde_json::to_value(get_info(db, &Chain::Main).await.unwrap()).unwrap();
         let tips = info["rungTips"].as_array().unwrap();
@@ -247,11 +248,12 @@ async fn a_rung_tip_this_service_has_not_checked_is_marked_so() {
         .unwrap();
     let tip = rung(&db, "woc").await;
     assert_eq!(tip["hash"], a[2].hash);
-    assert_eq!(tip["checked"], true, "{tip}");
+    assert!(tip["chainWork"].is_string(), "{tip}");
+    assert_eq!(tip["isActive"], true, "{tip}");
     let tip = rung(&db, "arcade").await;
     assert_eq!(tip["hash"], named.hash);
     assert_eq!(tip["height"], named.height);
-    assert_eq!(tip["checked"], false, "{tip}");
+    assert!(tip["chainWork"].is_null(), "{tip}");
     assert_eq!(tip["isActive"], false, "{tip}");
 
     // The header arrives, beside the active one; then its branch is active.
@@ -259,14 +261,15 @@ async fn a_rung_tip_this_service_has_not_checked_is_marked_so() {
     let tip = rung(&db, "arcade").await;
     assert_eq!(tip["hash"], named.hash);
     assert!(tip["chainWork"].is_string(), "{tip}");
-    assert_eq!(tip["checked"], false, "{tip}");
+    assert_eq!(tip["isActive"], false, "{tip}");
     let next = header(named.height + 1, "the block on it", &named.hash);
     insert_header(&db, regtest(), &next).await.unwrap();
     let tip = rung(&db, "arcade").await;
     assert_eq!(tip["hash"], named.hash);
-    assert_eq!(tip["checked"], true, "{tip}");
+    assert!(tip["chainWork"].is_string(), "{tip}");
+    assert_eq!(tip["isActive"], true, "{tip}");
 
-    // Above the heights the re-validation has passed, a stored tip is not.
+    // Above the heights the re-validation has passed, a stored tip is a claim.
     db.conn()
         .execute(
             "UPDATE sync_state SET validation_complete = 0, validated_height = ?1",
@@ -274,24 +277,28 @@ async fn a_rung_tip_this_service_has_not_checked_is_marked_so() {
         )
         .unwrap();
     for name in ["woc", "arcade"] {
-        assert_eq!(rung(&db, name).await["checked"], false, "{name}");
+        let tip = rung(&db, name).await;
+        assert!(tip["chainWork"].is_null(), "{tip}");
+        assert_eq!(tip["isActive"], false, "{tip}");
     }
 
     let definitions = crate::rungs::definitions(&Chain::Main, |_| None);
     let unobserved = crate::rungs::for_config(&definitions, Vec::new());
-    assert!(unobserved.iter().all(|t| t.hash.is_none() && !t.checked));
+    assert!(unobserved
+        .iter()
+        .all(|t| t.hash.is_none() && t.chain_work.is_none() && !t.is_active));
 }
 
-/// `checked` is `true` only for a header on the active chain: the tip of a
-/// stored branch that is not active reads `false` with its work and time
-/// present, and the two rungs change places when that branch becomes the
-/// active one. To red: mark every tip whose header is stored checked.
+/// `isActive` is `true` only for a header on the active chain: the tip of a
+/// stored branch that is not active reads `false` with its work present, and
+/// the two rungs change places when that branch becomes the active one. To
+/// red: answer `isActive: true` for every tip whose header is stored.
 #[tokio::test]
-async fn a_rung_tip_held_off_the_active_chain_is_not_checked() {
-    async fn marks(db: &SqliteDb, name: &str) -> (bool, bool, bool) {
+async fn a_rung_tip_held_off_the_active_chain_has_work_and_is_not_active() {
+    async fn marks(db: &SqliteDb, name: &str) -> (bool, bool) {
         let tips = crate::rungs::read(db).await.unwrap();
         let tip = tips.iter().find(|t| t.name == name).unwrap();
-        (tip.chain_work.is_some(), tip.is_active, tip.checked)
+        (tip.chain_work.is_some(), tip.is_active)
     }
     let (db, a, b) = stored_fork().await;
     let named = [
@@ -299,13 +306,13 @@ async fn a_rung_tip_held_off_the_active_chain_is_not_checked() {
         observed("arcade", Some(&b[4]), 1),
     ];
     crate::rungs::record(&db, &named, 3).await.unwrap();
-    assert_eq!(marks(&db, "woc").await, (true, true, true));
-    assert_eq!(marks(&db, "arcade").await, (true, false, false));
+    assert_eq!(marks(&db, "woc").await, (true, true));
+    assert_eq!(marks(&db, "arcade").await, (true, false));
 
     let next = header(b[4].height + 1, "split b 5", &b[4].hash);
     insert_header(&db, regtest(), &next).await.unwrap();
-    assert_eq!(marks(&db, "woc").await, (true, false, false));
-    assert_eq!(marks(&db, "arcade").await, (true, true, true));
+    assert_eq!(marks(&db, "woc").await, (true, false));
+    assert_eq!(marks(&db, "arcade").await, (true, true));
 }
 
 #[tokio::test]

@@ -73,10 +73,6 @@ pub struct RungTip {
     pub time: Option<u32>,
     pub observed_at: Option<u64>,
     pub is_active: bool,
-    /// Whether the header the rung named is on this service's active chain,
-    /// at or below the checked height. `false`: anything else, the rung's
-    /// claim alone or a header held that is not on that chain.
-    pub checked: bool,
 }
 
 pub async fn read(db: &impl HeaderDb) -> Result<Vec<RungTip>> {
@@ -85,7 +81,7 @@ pub async fn read(db: &impl HeaderDb) -> Result<Vec<RungTip>> {
         payload: String,
     }
     let rows: Vec<Row> = Query::new(
-        "SELECT json_object('name', name, 'implementation', implementation, 'hash', hash, 'height', height, 'chainWork', chain_work, 'time', time, 'observedAt', observed_at, 'isActive', json(CASE WHEN is_active = 1 THEN 'true' ELSE 'false' END), 'checked', json(CASE WHEN chain_work IS NOT NULL AND is_active = 1 THEN 'true' ELSE 'false' END)) AS payload FROM sync_rung_headers ORDER BY name",
+        "SELECT json_object('name', name, 'implementation', implementation, 'hash', hash, 'height', height, 'chainWork', chain_work, 'time', time, 'observedAt', observed_at, 'isActive', json(CASE WHEN is_active = 1 THEN 'true' ELSE 'false' END)) AS payload FROM sync_rung_headers ORDER BY name",
     ).all(db).await?;
     rows.into_iter()
         .map(|r| serde_json::from_str(&r.payload).map_err(|e| Error::RustError(e.to_string())))
@@ -110,7 +106,6 @@ pub fn for_config(definitions: &[Definition], tips: Vec<RungTip>) -> Vec<RungTip
                     time: None,
                     observed_at: None,
                     is_active: false,
-                    checked: false,
                 });
             tip.implementation.clone_from(&d.implementation);
             tip

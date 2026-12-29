@@ -20,20 +20,26 @@ The existing response gains one key, `rungTips`, an array. Each entry has:
 | `time` | stored header time in UNIX seconds |
 | `observedAt` | time the tip query started, UNIX milliseconds |
 | `isActive` | whether that header currently belongs to the store's active chain |
-| `checked` | `true`: that header is on the store's active chain, at or below the checked height (the verification ceiling); `false`: anything else, the provider's claim alone or a header the store holds that is not on its checked active chain |
 
 This is the latest tip, including a lower replacement after a provider
 reorganizes; it is not an all-time height maximum. A failed query retains
 the preceding observation and its timestamp. No observation yet means
-null hash, height, work and times, with `isActive: false` and
-`checked: false`. A claimed tip that is absent, unlinked or above the
-verification ceiling has null work and header time, `isActive: false` and
-`checked: false`. A stored, linked tip off the active chain has its work and
-header time, with `isActive: false` and `checked: false`. Work is never
+null hash, height, work and times, with `isActive: false`. Work is never
 copied from a provider. The D1 sync table has one row per configured rung;
 a view joins current header work and active membership, so a later reorg
 cannot leave stale flags on `/getInfo`. Removed rungs are pruned on the next
 poll. Existing `lastSeenHeight` semantics are unchanged.
+
+`chainWork` and `isActive` tell a provider's claim from a header the store
+has checked:
+
+- `chainWork` is `null`: the row's hash and height are the provider's claim
+  alone. The store does not hold the header, or holds it unlinked or above
+  the verification ceiling. `time` is `null` and `isActive` is `false`.
+- `isActive` is `true`: the header is on the store's active chain, at or
+  below the verification ceiling.
+- `chainWork` is present and `isActive` is `false`: the store holds the
+  header, off its checked active chain.
 
 Each poll still asks every ladder rung for its tip. After normal catch-up,
 any advertised tip absent from the store is requested from that rung and
