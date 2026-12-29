@@ -128,7 +128,7 @@ dependencies = [
 
 [[package]]
 name = "bsv-chaintracks-cloudflare"
-version = "0.8.5"
+version = "0.9.0"
 dependencies = [
  "bsv-rs",
  "chrono",
@@ -150,9 +150,9 @@ dependencies = [
 
 [[package]]
 name = "bsv-rs"
-version = "0.9.3"
+version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ef817d81ad8dd7d702883202edbf05df80fa61be06f81310504517cf495986c8"
+checksum = "a999af5292cb94b5890508302593dfabac2d43f21620f4555c0f7c842168ccf4"
 dependencies = [
  "aes",
  "aes-gcm",
@@ -161,13 +161,12 @@ dependencies = [
  "bs58",
  "cbc",
  "crypto-bigint",
+ "ecdsa",
  "futures",
  "getrandom 0.4.4",
  "hex",
  "hmac",
  "k256",
- "num-bigint",
- "num-integer",
  "num-traits",
  "p256",
  "pbkdf2",
@@ -843,25 +842,6 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-
-[[package]]
-name = "num-bigint"
-version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c89e69e7e0f03bea5ef08013795c25018e101932225a656383bd384495ecc367"
-dependencies = [
- "num-integer",
- "num-traits",
-]
-
-[[package]]
-name = "num-integer"
-version = "0.1.47"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ce2d95d4b3734dc35aa2f45e1aa22cd416814592a4f9d9205e11affd5b8e10b"
-dependencies = [
- "num-traits",
-]
 
 [[package]]
 name = "num-traits"

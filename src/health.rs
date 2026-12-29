@@ -106,7 +106,7 @@ mod tests {
         assert!(crates.len() == 1 || crates["bsv-rs"].is_string());
     }
 
-    /// The Worker links bsv-rs 0.9.3 (the `block` feature alone), and
+    /// The Worker links bsv-rs 0.12.1 (the `block` feature alone), and
     /// `/health` names the version the lock carries.
     #[test]
     fn health_names_the_bsv_rs_the_lock_carries() {
@@ -114,6 +114,6 @@ mod tests {
             &crate::types::Chain::Main,
             |_| None,
         ));
-        assert_eq!(value["build"]["crates"]["bsv-rs"], "0.9.3");
+        assert_eq!(value["build"]["crates"]["bsv-rs"], "0.12.1");
     }
 }

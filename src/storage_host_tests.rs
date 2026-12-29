@@ -1172,7 +1172,7 @@ async fn get_info_answers_the_reference_members_with_this_services_values() {
         info["packages"],
         serde_json::json!([
             {"name": "rust-chaintracks", "version": env!("CARGO_PKG_VERSION")},
-            {"name": "bsv-rs", "version": "0.9.3"},
+            {"name": "bsv-rs", "version": "0.12.1"},
         ]),
         "{info}"
     );
