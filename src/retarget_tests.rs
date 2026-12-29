@@ -691,10 +691,8 @@ async fn get_info_during_a_re_validation_tells_the_height_served_from_the_height
     assert_eq!(heights(&db).await, (true, Some(20)));
 }
 
-/// `servedHeight` is the height `/currentHeight` answers at every step of a
-/// bulk write: with two rows active at the tip's height, between the sweep
-/// that settles the height and the choice of the tip after it, and after
-/// both; on a re-validated store and under a ceiling. To red: answer the
+/// `servedHeight` is the height `/currentHeight` answers all through a bulk
+/// write, on a re-validated store and under a ceiling. To red: answer the
 /// height of the active tip row alone.
 #[tokio::test]
 async fn the_served_height_is_the_current_height_at_every_step_of_a_bulk_write() {

@@ -48,13 +48,14 @@ bytes is 400 `ERR_INVALID_HEIGHTS`.
 |---|---|
 | `servedHeight` | the height of the tip this service serves, the height `/currentHeight` answers; absent while it serves nothing |
 | `heightLive` | the height of the stored tip, the reference's meaning; above `servedHeight` only while the stored chain is re-validated (`validationComplete: false`) |
-| `rungTips[]`, `chainWork` `null` | the row's `hash` and `height` are that courier's claim alone: this service does not hold the header, or holds it unlinked or above the checked height |
+| `rungTips[]`, `chainWork` `null` | the row's `hash` and `height` are that courier's claim alone: this service holds no header with that hash at that height, or holds it above the checked height, or holds it off the active chain with no link to a stored parent. With `hash` and `height` `null` too, the row holds no tip from that courier |
 | `rungTips[]`, `isActive` `true` | the header is on this service's active chain, at or below the checked height |
 | `rungTips[]`, `chainWork` present and `isActive` `false` | this service holds the header, off its checked active chain |
-| `lastSeenHeight` | the highest height a courier answered, a claim; `liveLagBlocks` is counted from it |
+| `lastSeenHeight` | the highest height any courier answered in the last poll that got an answer, a claim, or the height of a header pushed and stored since, when that is higher. It is not an all-time maximum: it goes down when a later poll answers lower. `liveLagBlocks` is how far it is above `heightLive`, 0 when it is not above |
 
 The checked height is `validatedHeight` while the stored chain is
-re-validated; once `validationComplete` is `true` it is no limit.
+re-validated, and while that is absent no header counts as checked; once
+`validationComplete` is `true` it is no limit.
 
 ## Freshness on `/getInfo`
 

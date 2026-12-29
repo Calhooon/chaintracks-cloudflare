@@ -34,8 +34,11 @@ poll. Existing `lastSeenHeight` semantics are unchanged.
 has checked:
 
 - `chainWork` is `null`: the row's hash and height are the provider's claim
-  alone. The store does not hold the header, or holds it unlinked or above
-  the verification ceiling. `time` is `null` and `isActive` is `false`.
+  alone. The store holds no header with that hash at that height, or holds
+  it above the verification ceiling, or holds it off the active chain with
+  no link to a stored parent. `time` is `null` and `isActive` is `false`.
+  With `hash` and `height` `null` too, the row holds no tip from that
+  provider.
 - `isActive` is `true`: the header is on the store's active chain, at or
   below the verification ceiling.
 - `chainWork` is present and `isActive` is `false`: the store holds the
