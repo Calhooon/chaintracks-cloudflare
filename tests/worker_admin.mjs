@@ -2,7 +2,7 @@
 // wrong token is 401, whatever its length, and a Worker with no ADMIN_TOKEN
 // answers 503 to every call. Fully local; no deploy.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 const { Miniflare, Response } = await import(process.env.MINIFLARE_MODULE ?? 'miniflare')
 
@@ -19,6 +19,12 @@ const ROUTES = [
 // The list above is the router's: a route added there is added here.
 const routed = [...readFileSync('src/routes.rs', 'utf8').matchAll(/\(Method::(\w+), "(\/admin\/[^"]*)"\)/g)]
 assert.deepEqual(routed.map(([, method, path]) => [method.toUpperCase(), path]), ROUTES)
+// Every text in the program that names an admin path, however the route is
+// written: the list's own, the gate's prefix and the budget's, and no other.
+const named = readdirSync('src', {recursive: true}).filter(f => f.endsWith('.rs') && !f.endsWith('_tests.rs')).sort()
+  .flatMap(f => readFileSync('src/' + f, 'utf8').split('\n').filter(line => !line.trim().startsWith('//'))
+    .flatMap(line => [...line.matchAll(/"([^"]*(?:\/admin|admin\/)[^"]*)"/g)].map(([, text]) => f + ' ' + text)))
+assert.deepEqual(named, ['budget.rs /admin/', 'routes.rs /admin/', ...ROUTES.map(([, path]) => 'routes.rs ' + path)])
 
 async function start(bindings) {
   const out = []
@@ -37,7 +43,7 @@ async function start(bindings) {
     },
   })
   await mf.ready
-  // A route past the gate may throw on this empty store: `status` is then 500.
+  // The gate alone is read here: a call with no answer is told as status 500.
   const call = async (method, path, authorization) => {
     try {
       const response = await mf.dispatchFetch('https://worker.test' + path, {method, headers: authorization === undefined ? {} : {Authorization: authorization}})
