@@ -22,12 +22,6 @@ STEPS=(scrub fmt clippy test wasm32 worker)
 # it does not name builds. No test and no build reads one of these.
 DOCS='^(README|CHANGELOG|NORTH-STAR)\.md$|^docs/[^/]+\.md$'
 
-export RUSTUP_TOOLCHAIN=$RUST
-mkdir -p "${CARGO_TARGET_DIR:=target}"
-CARGO_TARGET_DIR=$(cd "$CARGO_TARGET_DIR" && pwd)
-export CARGO_TARGET_DIR
-TOOLS=${GATE_TOOLS:-$CARGO_TARGET_DIR/gate-tools}
-
 # The steps.
 
 # The tree, and the lines added since the base: a pull request's or a push's base (BASE_SHA), the
@@ -158,6 +152,13 @@ case ${1:-} in
 esac
 [ $# -gt 0 ] || set -- "${STEPS[@]}"
 for step in "$@"; do known "$step"; done
+
+export RUSTUP_TOOLCHAIN=$RUST
+mkdir -p "${CARGO_TARGET_DIR:=target}"
+CARGO_TARGET_DIR=$(cd "$CARGO_TARGET_DIR" && pwd)
+export CARGO_TARGET_DIR
+TOOLS=${GATE_TOOLS:-$CARGO_TARGET_DIR/gate-tools}
+
 for step in "$@"; do
   echo "gate: $step"
   SECONDS=0
