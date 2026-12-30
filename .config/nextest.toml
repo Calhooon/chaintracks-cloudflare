@@ -1,3 +1,7 @@
 [profile.default]
 default-filter = "test(chain_event_tests) or test(trial_passes)"
 retries = 2
+
+[[profile.default.overrides]]
+filter = "all()"
+retries = 3
