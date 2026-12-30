@@ -1,5 +1,6 @@
-# Paved-road seed. Adopt byte for byte in the repository's migration lane.
-# cargo-deny 0.20.2; all four checks run, including development dependencies.
+# The dependency policy, read by the cargo-deny that tools/gate.sh pins. `bans`, `licenses` and `sources`
+# run on every pull request (the step `deny`), `advisories` before a release publishes. Development
+# dependencies are covered, but for their licences, which cargo-deny leaves out unless told.
 
 # https://embarkstudios.github.io/cargo-deny/checks/advisories/cfg.html
 [advisories]
@@ -29,19 +30,19 @@ wildcards = "deny"
 # when the line's bsv-rs pin moves.
 # reason: diagnostic text makes the migration obligation visible.
 deny = [
-    # bsv-rs 0.5.0 (8c44ad9): bsv-rs, k256 0.13.4 and p256 0.13.2.
+    # bsv-rs 0.12.1 (0bbe785): bsv-rs, k256 0.14.0 and p256 0.14.0.
     { name = "sha2", wrappers = ["bsv-rs", "k256", "p256"], reason = "Use bsv-rs hashing" },
-    # bsv-rs 0.5.0 (8c44ad9): bsv-rs alone.
+    # bsv-rs 0.12.1 (0bbe785): bsv-rs alone.
     { name = "ripemd", wrappers = ["bsv-rs"], reason = "Use bsv-rs hashing" },
-    # bsv-rs 0.5.0 (8c44ad9): secp256k1 absent; retain bsv-rs alone.
+    # bsv-rs 0.12.1 (0bbe785): secp256k1 absent; retain bsv-rs alone.
     { name = "secp256k1", wrappers = ["bsv-rs"], reason = "Use bsv-rs keys and signatures" },
-    # bsv-rs 0.5.0 (8c44ad9): bsv-rs alone.
+    # bsv-rs 0.12.1 (0bbe785): bsv-rs alone.
     { name = "k256", wrappers = ["bsv-rs"], reason = "Use bsv-rs keys and signatures" },
-    # bsv-rs 0.5.0 (8c44ad9): bsv-rs alone.
+    # bsv-rs 0.12.1 (0bbe785): bsv-rs alone.
     { name = "bs58", wrappers = ["bsv-rs"], reason = "Use bsv-rs base58check" },
-    # bsv-rs 0.5.0 (8c44ad9): bsv-rs, pbkdf2 0.12.2 and rfc6979 0.4.0.
+    # bsv-rs 0.12.1 (0bbe785): bsv-rs, pbkdf2 0.13.0 and rfc6979 0.6.0.
     { name = "hmac", wrappers = ["bsv-rs", "pbkdf2", "rfc6979"], reason = "Use bsv-rs HMAC" },
-    # bsv-rs 0.5.0 (8c44ad9): bsv-rs alone; direct consumer use is hand-rolling.
+    # bsv-rs 0.12.1 (0bbe785): bsv-rs alone; direct consumer use is hand-rolling.
     { name = "p256", wrappers = ["bsv-rs"], reason = "Use bsv-rs keys and signatures" },
 ]
 
