@@ -230,8 +230,8 @@ tools/gate.sh clippy    # one step
 
 It needs git, python3 and rustup, with the Rust version named at the top of the
 script, its wasm32 target, rustfmt and Clippy; the `worker` step also needs Node
-and npm, and `semver` curl and shasum. It installs the other tools itself, under
-the target directory.
+and npm, `semver` and `reference-client` curl and shasum. It installs the other
+tools itself, under the target directory.
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
 each, on pull requests, on main and on a release tag. A pull request to main that
@@ -269,6 +269,12 @@ caller fails until the version in `Cargo.toml` says so. The `package`
 step reads what a release would publish: the version's section of the changelog,
 which must say something, the publish dry run, and the package's size. The
 `wasm32` step prints the built Worker's size and fails past the platform's bound.
+
+The `reference-client` step runs the reference service's own event-feed client, at
+the commit [tests/reference_client.ts](tests/reference_client.ts) pins, over the
+events of [tests/reference_witness.json](tests/reference_witness.json), with
+mainnet and with regtest headers. The `worker` step holds that file to what the
+program writes: a change of the events copies the new file there.
 
 ## Releases
 

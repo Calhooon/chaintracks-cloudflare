@@ -123,8 +123,9 @@ trial 'the README, a base without the script' 'builds unknown' "$readme" 'git rm
 trial 'the README, a base whose script fails' 'builds unknown' "$readme" 'echo "exit 3" >tools/gate.sh'
 trial 'the README, on a push' 'builds unknown' "$readme" '' '' push
 
-# The steps, with stand-ins for every tool: each fails in turn, and its failure must be the script's
-# exit, under the script's own shell options and without `-e`.
+# The steps, with stand-ins for every tool (of git's, only the calls on the reference's repository): each
+# fails in turn, and its failure must be the script's exit, under the script's own shell options and
+# without `-e`.
 git checkout -q -f --detach "$KIT" && git clean -fdq
 mkdir -p "$W/bin" "$W/tools/bin"
 cat >"$W/stand-in" <<'SH'
@@ -149,6 +150,9 @@ case "${0##*/} $*" in
   'cargo install '*) ;;
   'cargo-nextest nextest --version') echo "release: $NEXTEST" ;;
   'cargo-semver-checks semver-checks --version') echo "cargo-semver-checks $SEMVER_CHECKS" ;;
+  'bun --version') echo "$BUN" ;;
+  'bun tests/reference_client.ts tests/reference_witness.json') fails reference 1 ;;
+  'bun tests/reference_client.ts tests/reference_witness.json --regtest') fails reference-regtest 1 ;;
   'worker-build --version') echo "$WORKER_BUILD" ;;
   'curl '*index.crates.io/*) echo '{"vers":"0.1.0","yanked":false,"cksum":"'"$CRATE_HASH"'"}' ;;
   'curl '*-0.1.0.crate) if [ "$BROKEN" = published ]; then echo >"$5"; else cp "$CRATE_FILE" "$5"; fi ;;
@@ -157,7 +161,10 @@ case "${0##*/} $*" in
     mkdir -p "$CARGO_TARGET_DIR/doc"
     echo {} >"$CARGO_TARGET_DIR/doc/$LIBRARY.json" ;;
   'cargo-semver-checks semver-checks --baseline-rustdoc '*) fails semver-checks 100 ;;
-  'cargo-nextest nextest run '*) fails nextest 100; [ -z "${LANE32_WITNESS_FILE:-}" ] || echo {} >"$LANE32_WITNESS_FILE" ;;
+  'cargo-nextest nextest run '*)
+    fails nextest 100
+    [ -z "${LANE32_WITNESS_FILE:-}" ] || cat tests/reference_witness.json >"$LANE32_WITNESS_FILE"
+    [ "$BROKEN" != witness ] || echo {} >"$LANE32_WITNESS_FILE" ;;
   'worker-build '*)
     fails worker-build 1
     [ "$BROKEN" != tracked-file ] || echo >>Cargo.lock
@@ -165,16 +172,20 @@ case "${0##*/} $*" in
     echo worker >build/index.js
     [ "$BROKEN" != too-big ] || head -c "$WORKER_BOUND" /dev/zero >>build/index.js ;;
   'npm install '*) ;;
+  'git -C '*/ts-stack' '*) ;;
+  'git '*) exec "$REAL_GIT" "$@" ;;
   'node -p '*) if [ "$BROKEN" = miniflare ]; then echo 0; else echo "$MINIFLARE"; fi ;;
   'node tests/'*) fails node 1 ;;
   *) echo "no stand-in for: ${0##*/} $*" >&2; exit 70 ;;
 esac
 SH
 chmod +x "$W/stand-in"
-for tool in cargo node npm curl; do cp "$W/stand-in" "$W/bin/$tool"; done
-for tool in cargo-nextest cargo-semver-checks worker-build; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
-eval "$(grep -E '^(LIBRARY|NEXTEST|SEMVER_CHECKS|WORKER_BUILD|MINIFLARE|WORKER_BOUND)=' tools/gate.sh)"
-export LIBRARY NEXTEST SEMVER_CHECKS WORKER_BUILD MINIFLARE WORKER_BOUND
+REAL_GIT=$(command -v git)
+export REAL_GIT
+for tool in cargo node npm curl git; do cp "$W/stand-in" "$W/bin/$tool"; done
+for tool in cargo-nextest cargo-semver-checks worker-build bun; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
+eval "$(grep -E '^(LIBRARY|NEXTEST|SEMVER_CHECKS|WORKER_BUILD|MINIFLARE|BUN|WORKER_BOUND)=' tools/gate.sh)"
+export LIBRARY NEXTEST SEMVER_CHECKS WORKER_BUILD MINIFLARE BUN WORKER_BOUND
 
 # A published package, for the stand-in of curl.
 mkdir -p "$W/crate-0.1.0"
@@ -214,9 +225,12 @@ breaks empty-section 1 package
 breaks publish 101 package
 breaks package 101 package
 breaks worker-build 1 wasm32
+breaks reference 1 reference-client
+breaks reference-regtest 1 reference-client
+breaks witness 1 worker
 breaks node 1 worker
 breaks miniflare 1 worker
 breaks tracked-file 1 wasm32
 breaks too-big 1 wasm32
-breaks nothing 0 fmt clippy semver test package wasm32 worker
+breaks nothing 0 fmt clippy semver test package wasm32 reference-client worker
 exit "$FAIL"
