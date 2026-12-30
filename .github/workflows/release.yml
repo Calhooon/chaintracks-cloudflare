@@ -29,6 +29,8 @@ jobs:
           PY
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Read the version's section of the changelog, which must say something
+        run: tools/changelog.py section "${GITHUB_REF_NAME#v}"
 
   # The whole Worker gate (test, fmt, clippy, wasm32, worker) on the tag.
   ci:
