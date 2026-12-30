@@ -11,8 +11,11 @@ yanked = "deny"
 unmaintained = "all"
 # unsound: fail across the graph, including dependencies below bsv-rs.
 unsound = "all"
-# ignore: no fleet-wide security exemptions or severity cutoff.
-ignore = []
+# ignore: one advisory at a time, by its id, each with its reason; no severity cutoff.
+# Looked at again when `worker` no longer requires `chrono`, or a maintained release of it exists.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "`chrono` is unmaintained: no upgrade exists and every version of `worker` requires it" },
+]
 
 # https://embarkstudios.github.io/cargo-deny/checks/bans/cfg.html
 [bans]
