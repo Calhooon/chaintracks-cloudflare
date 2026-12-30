@@ -2,7 +2,8 @@
 # Each job sets its tools up and runs the step of its own name in tools/gate.sh, where every command
 # and every pinned version stands. A pull request to the default branch that changes only documents
 # still starts every job, so every check reports; the `docs` step then skips all that follows it.
-# `scrub` always runs. A pull request that changes the gate itself carries a warning in every job.
+# `scrub` always runs. A pull request that changes the gate's own files carries a warning in every
+# job that names them.
 name: ci
 'on':
   pull_request: null
@@ -44,18 +45,22 @@ jobs:
         fi
         echo "only=$only" | tee -a "$GITHUB_OUTPUT"
     # A warning for the person who reads the pull request; it stops nothing. The base's copy of the
-    # script answers here too, and where it cannot, the warning says so.
+    # script answers here too: `false`, or `true` and the files changed, one a line. Where it cannot,
+    # the warning says so. (A percent sign in a name is escaped, as workflow commands ask.)
     - &gate
       name: Does this change the gate?
       if: github.event_name == 'pull_request'
       shell: bash
       run: |
         answer=$(git cat-file blob 'HEAD^1:tools/gate.sh' | bash -s -- --gate-changed) || answer=
-        read='line by line: tools/gate.sh, .github/, .config/nextest.toml, .gitmodules.'
         case $answer in
           false) echo 'The gate is unchanged.' ;;
-          true) echo "::warning title=This pull request changes the gate::Read those files $read" ;;
-          *) echo "::warning title=This pull request may change the gate::Its base could not tell. Read these files $read" ;;
+          true$'\n'*)
+            files=${answer#*$'\n'}
+            count=$(wc -l <<<"$files")
+            files=${files//'%'/%25}
+            echo "::warning title=This pull request changes the gate::Files of the gate's own that it changes: $((count)). Read each change line by line: ${files//$'\n'/, }" ;;
+          *) echo "::warning title=This pull request may change the gate::Its base could not name the files. Read line by line each change to a file of the list GATE in tools/gate.sh, and to that list." ;;
         esac
     - id: plan
       if: steps.docs.outputs.only != 'true'

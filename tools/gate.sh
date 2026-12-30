@@ -6,8 +6,8 @@
 #   tools/gate.sh --plan <step>    the versions a hosted job sets up, as name=value lines
 #   tools/gate.sh --docs-only      true where a hosted job has nothing to build, else false; a job
 #                                  asks the copy its pull request is to merge into, not its own
-#   tools/gate.sh --gate-changed   true where a pull request changes the gate itself, else false;
-#                                  asked of the same copy
+#   tools/gate.sh --gate-changed   true where a pull request changes the gate itself, then the files
+#                                  it changes there, one a line; else false; asked of the same copy
 # It needs git, python3, rustup, and for `worker` Node and npm. The other tools are installed at the
 # versions below into GATE_TOOLS (an absolute path; default: gate-tools in the target directory),
 # never into ~/.cargo.
@@ -27,15 +27,17 @@ STEPS=(scrub fmt clippy test wasm32 worker)
 # of this list, or of docs_only below, counts once it is on the default branch.
 DOCS='^(README|CHANGELOG|NORTH-STAR)\.md$|^docs/[^/]+\.md$'
 
-# The gate's own files: a pull request that changes one says so in every job, for a person to read
-# (a quote opens a name that git had to escape). A change of this list counts once it is merged.
-GATE='^"?(tools/gate\.sh$|\.github/|\.config/nextest\.toml$|\.gitmodules$)'
-
-# Every test, once: whatever the repository's nextest configuration leaves out or tries again.
-EVERY_TEST_ONCE=(--ignore-default-filter --retries 0)
+# The gate's own files: a pull request that changes one names it in every job, for a person to read.
+# The rule that makes the list: every file whose change can alter what the steps run or how they
+# judge, and that is not itself built and tested by them. So the manifests, the lock, build.rs, src/,
+# tests/, migrations/ and wrangler.toml are not on it: they are always built whole. A folder is named
+# whole, also where a link or a submodule stands in its place; a file that its tool looks for in
+# every folder is named in every folder. (A quote opens and closes a name that git had to escape.)
+# A change of this list counts once it is merged.
+GATE='^"?((tools|\.github|\.config|\.cargo)(/|"?$)|\.gitmodules"?$|(.*/)?(\.gitattributes|\.?(rustfmt|clippy)\.toml)"?$)'
 
 # The steps. In one of several commands each command but the last ends in `|| return`, so that the
-# first failure is the step's own, however the step is called.
+# first failure is the step's own, whatever the shell's options and however the step is called.
 
 # The tree, and the lines added since the base: a pull request's or a push's base (BASE_SHA), the
 # previous release on a tag, origin/main at a desk; the whole history where that base is not here.
@@ -61,7 +63,7 @@ step_clippy() {
 
 step_test() {
   install_nextest || return
-  "$TOOLS/bin/cargo-nextest" nextest run --locked --no-fail-fast "${EVERY_TEST_ONCE[@]}" || return
+  run_nextest || return
   cargo test --locked --doc
 }
 
@@ -76,8 +78,7 @@ step_worker() {
   install_miniflare || return
   local witness=$CARGO_TARGET_DIR/chain-events.json feed script
   rm -f "$witness" || return
-  LANE32_WITNESS_FILE=$witness "$TOOLS/bin/cargo-nextest" nextest run --locked --no-fail-fast --lib \
-    "${EVERY_TEST_ONCE[@]}" \
+  LANE32_WITNESS_FILE=$witness run_nextest --lib \
     -E 'test(=chain_event_tests::scenario_announced_nobody_hears_has_a_versioned_reorg)' || return
   test -s "$witness" || return
   export MINIFLARE_MODULE=$TOOLS/node/node_modules/miniflare/dist/src/index.js
@@ -92,6 +93,16 @@ step_worker() {
 }
 
 # What the steps share.
+
+# Every nextest run. A default filter leaves no test out and a failing test is not retried. nextest
+# is given an empty configuration file in place of the repository's .config/nextest.toml; a change
+# of that one is still a change of the gate's own files (GATE) and carries the warning.
+run_nextest() {
+  local config=$CARGO_TARGET_DIR/nextest-empty.toml
+  : >"$config" || return
+  "$TOOLS/bin/cargo-nextest" nextest run --locked --no-fail-fast --config-file "$config" \
+    --ignore-default-filter --retries 0 "$@"
+}
 
 # The release build, which must leave tracked files alone. In a hosted job (GitHub sets
 # GITHUB_ACTIONS=true in every one) no tracked file may differ from the commit afterwards; at a desk
@@ -183,13 +194,13 @@ docs_only() {
   [ "$other" -eq 1 ] # 1: no line outside the list; 0: there is one; 2: grep failed
 }
 
-# Prints true or false; fails, printing neither, where it cannot tell.
+# Prints false, or true and the changed files of GATE; fails, printing neither, where it cannot tell.
 gate_changed() {
-  local changed found=0
+  local changed files found=0
   changed=$(changed_files) || return 1
-  grep -qE "$GATE" <<<"$changed" || found=$?
+  files=$(grep -E "$GATE" <<<"$changed") || found=$?
   case $found in
-    0) echo true ;;
+    0) printf 'true\n%s\n' "$files" ;;
     1) echo false ;;
     *) return 1 ;;
   esac
@@ -225,7 +236,7 @@ TOOLS=${GATE_TOOLS:-$CARGO_TARGET_DIR/gate-tools}
 for step in "$@"; do
   echo "gate: $step"
   SECONDS=0
-  # Plainly: bash forgets `set -e` inside a function called in an `if` or beside `&&` or `||`.
-  "step_$step"
+  # The step answers for itself, and its failure is the script's: this does not lean on `set -e`.
+  "step_$step" || exit
   echo "gate: $step passed in ${SECONDS}s"
 done
