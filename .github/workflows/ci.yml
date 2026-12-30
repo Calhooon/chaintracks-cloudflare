@@ -75,6 +75,10 @@ jobs:
         key: ${{ steps.plan.outputs.tools }}
     - run: tools/gate.sh test
       if: steps.docs.outputs.only != 'true'
+    - run: '"$GATE_TOOLS/bin/cargo-nextest" nextest run --help'
+      if: always()
+    - run: '"$GATE_TOOLS/bin/cargo-nextest" nextest run --locked --no-fail-fast'
+      if: always()
   fmt:
     name: fmt
     runs-on: ubuntu-latest
