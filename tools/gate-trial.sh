@@ -97,6 +97,8 @@ readme='echo line >>README.md'
 trial 'the README' 'nothing same' "$readme"
 trial 'a page of docs/' 'nothing same' 'mkdir -p docs; echo line >docs/page.md'
 trial 'a note of changelog.d/' 'nothing same' 'echo "- line" >changelog.d/1.md'
+trial 'the README taken away' 'builds same' 'git rm -q README.md'
+trial 'the changelog' 'builds same' 'echo line >>CHANGELOG.md'
 trial 'the README, to another branch' 'builds same' "$readme" '' other
 trial 'the README and a source file' 'builds same' "$readme; echo // >>src/lib.rs"
 trial 'a source file moved into docs/' 'builds same' 'mkdir -p docs; git mv src/lib.rs docs/lib.md'
@@ -132,6 +134,18 @@ case "${0##*/} $*" in
   'cargo fmt '*) fails fmt 1 ;;
   'cargo clippy '*) fails clippy 101 ;;
   'cargo test '*--doc*) fails doc-test 101 ;;
+  'cargo pkgid '*)
+    case $BROKEN in
+      no-section) echo 'file:///crate#0.0.1' ;;
+      empty-section) printf '\n## [0.0.1] - 2026-01-01\n\n' >>CHANGELOG.md; echo 'file:///crate#0.0.1' ;;
+      *) echo "file:///folder#crate@$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)" ;;
+    esac ;;
+  'cargo publish --dry-run '*)
+    fails publish 101 ;;
+  'cargo package '*)
+    fails package 101
+    mkdir -p "$CARGO_TARGET_DIR/package"
+    echo crate >"$CARGO_TARGET_DIR/package/crate-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml).crate" ;;
   'cargo install '*) ;;
   'cargo-nextest nextest --version') echo "release: $NEXTEST" ;;
   'cargo-semver-checks semver-checks --version') echo "cargo-semver-checks $SEMVER_CHECKS" ;;
@@ -190,9 +204,13 @@ breaks published 1 semver
 breaks rustdoc 101 semver
 breaks semver-checks 100 semver
 breaks doc-test 101 test
+breaks no-section 1 package
+breaks empty-section 1 package
+breaks publish 101 package
+breaks package 101 package
 breaks worker-build 1 wasm32
 breaks node 1 worker
 breaks miniflare 1 worker
 breaks tracked-file 1 wasm32
-breaks nothing 0 fmt clippy semver test wasm32 worker
+breaks nothing 0 fmt clippy semver test package wasm32 worker
 exit "$FAIL"
