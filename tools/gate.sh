@@ -36,8 +36,9 @@ STEPS=(scrub fmt clippy semver test package wasm32 reference-client worker)
 
 # The documents: a pull request to the default branch that changes nothing else builds nothing. An
 # allow list, so a file it does not name builds. No test and no build reads what one of these says;
-# the package holds some of them, so one taken away builds. (CHANGELOG.md is not one: `package` reads
-# it.) A change of this list, or of docs_only below, counts once it is on the default branch.
+# the package holds some of them, so one taken away builds, and so does a link. (CHANGELOG.md is not
+# one: `package` reads it.) A change of this list, or of docs_only below, counts once it is on the
+# default branch.
 DOCS='^(README|NORTH-STAR|RELEASING)\.md$|^(docs|changelog\.d)/[^/]+\.md$'
 
 # The gate's own files: a pull request that changes one names it in every job, for a person to read.
@@ -358,32 +359,35 @@ plan() {
 }
 
 # The files a pull request changes, from its merge commit: a rename as both its names, a submodule
-# as its folder; with a --diff-filter, those of its kinds. It fails on anything else.
+# as its folder; in the form asked for (--name-only, --raw). It fails on anything else.
 changed_files() {
   [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || return 1
   git rev-parse --quiet --verify 'HEAD^2' >/dev/null || return 1
-  git diff --name-only --no-renames --ignore-submodules=none "$@" 'HEAD^1' HEAD
+  git diff "$1" --no-renames --ignore-submodules=none 'HEAD^1' HEAD
 }
 
 # True only for the merge commit of a pull request to the default branch (DEFAULT_BRANCH, which the
-# workflow takes from the event) whose every changed file is a document, none of them taken away or
-# made another kind of file. Whatever is missing or cannot be read counts as a change that builds.
+# workflow takes from the event) whose every changed file is a document, and a regular file before
+# (where it was there) and after: none is taken away, and none is or was a link. Whatever is missing or
+# cannot be read counts as a change that builds.
 docs_only() {
-  local changed gone other=0
+  local changed kinds other=0
   [ -n "${DEFAULT_BRANCH:-}" ] || return 1
   [ "${GITHUB_BASE_REF:-}" = "$DEFAULT_BRANCH" ] || return 1
-  changed=$(changed_files) || return 1
+  changed=$(changed_files --name-only) || return 1
+  kinds=$(changed_files --raw) || return 1
   [ -n "$changed" ] || return 1
-  gone=$(changed_files --diff-filter=DT) || return 1
-  [ -z "$gone" ] || return 1
   grep -qvE "$DOCS" <<<"$changed" || other=$?
-  [ "$other" -eq 1 ] # 1: no line outside the list; 0: there is one; 2: grep failed
+  [ "$other" -eq 1 ] || return 1 # 1: no line outside the list; 0: there is one; 2: grep failed
+  other=0
+  grep -qvE '^:(000000|100[0-7]{3}) 100[0-7]{3} ' <<<"$kinds" || other=$?
+  [ "$other" -eq 1 ]
 }
 
 # Prints false, or true and the changed files of GATE; fails, printing neither, where it cannot tell.
 gate_changed() {
   local changed files found=0
-  changed=$(changed_files) || return 1
+  changed=$(changed_files --name-only) || return 1
   files=$(grep -E "$GATE" <<<"$changed") || found=$?
   case $found in
     0) printf 'true\n%s\n' "$files" ;;

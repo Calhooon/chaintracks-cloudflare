@@ -97,6 +97,11 @@ readme='echo line >>README.md'
 trial 'the README' 'nothing same' "$readme"
 trial 'a page of docs/' 'nothing same' 'mkdir -p docs; echo line >docs/page.md'
 trial 'a note of changelog.d/' 'nothing same' 'echo "- line" >changelog.d/1.md'
+trial 'a page of docs/ that is a dangling link' 'builds same' 'ln -s nowhere docs/page.md'
+trial 'a link retargeted' 'builds same' 'ln -sfn elsewhere docs/page.md' 'ln -s nowhere docs/page.md'
+trial 'a link taken away' 'builds same' 'rm docs/page.md' 'ln -s nowhere docs/page.md'
+trial 'a link made a page' 'builds same' 'rm docs/page.md; echo line >docs/page.md' 'ln -s nowhere docs/page.md'
+trial 'a page made a link' 'builds same' 'ln -sf nowhere docs/BETA.md'
 trial 'the README taken away' 'builds same' 'git rm -q README.md'
 trial 'the changelog' 'builds same' 'echo line >>CHANGELOG.md'
 trial 'the README, to another branch' 'builds same' "$readme" '' other
