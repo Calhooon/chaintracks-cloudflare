@@ -2,6 +2,7 @@
 # The gate: every command a pull request must pass, each written here and nowhere else.
 #   tools/gate.sh                  every step, in the order of --list; stops at the first that fails
 #   tools/gate.sh <step> [step]    those steps alone; each hosted job runs the step of its own name
+#   tools/gate.sh advisories       the check that a release alone must pass, before it publishes
 #   tools/gate.sh --list           the steps
 #   tools/gate.sh --plan <step>    the versions a hosted job sets up, as name=value lines
 #   tools/gate.sh --docs-only      true where a hosted job has nothing to build, else false; a job
@@ -77,6 +78,12 @@ step_fmt() {
 # The dependency policy, deny.toml: which crates, licences and sources the lock may hold.
 step_deny() {
   check_policy bans licenses sources
+}
+
+# Not one of STEPS: its answer changes with the advisories published, not with the tree. So it blocks a
+# release (release.yml), and no pull request.
+step_advisories() {
+  check_policy advisories
 }
 
 # The host's build covers all targets; wasm32's covers the library, as the tests are native.
@@ -388,7 +395,7 @@ check_version() {
 plan() {
   local tools=
   case $1 in
-    deny) tools=-cargo-deny-$CARGO_DENY ;;
+    deny | advisories) tools=-cargo-deny-$CARGO_DENY ;;
     semver) tools=-semver-checks-$SEMVER_CHECKS ;;
     test) tools=-nextest-$NEXTEST ;;
     wasm32) tools=-worker-build-$WORKER_BUILD ;;
@@ -439,9 +446,9 @@ gate_changed() {
 }
 
 known() {
-  case " ${STEPS[*]} " in
+  case " ${STEPS[*]} advisories " in
     *" ${1:-none} "*) ;;
-    *) echo "gate: no step '${1:-}'; the steps are: ${STEPS[*]}" >&2; exit 64 ;;
+    *) echo "gate: no step '${1:-}'; the steps are: ${STEPS[*]}; and advisories, a release's" >&2; exit 64 ;;
   esac
 }
 

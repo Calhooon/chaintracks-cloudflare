@@ -268,6 +268,8 @@ behavior.
 The `deny` step holds the lock to the dependency policy, [deny.toml](deny.toml):
 which crates may be used and by whom, which licences, which sources. An exception
 stands in that file with its reason; the step refuses a `deny.exceptions.toml`.
+`tools/gate.sh advisories` holds the lock to the published security advisories. It
+runs before a release publishes, which it blocks, and on no pull request.
 
 The `semver` step compares the crate's public API with the version last published
 on crates.io, each side built with its own lock: a change that would break a
@@ -298,7 +300,7 @@ The tag (`v0.4.3` and on) is the release of record. From this release on, the
 crate `bsv-chaintracks-cloudflare` on crates.io carries the same version as the
 tag: [.github/workflows/release.yml](.github/workflows/release.yml) checks the
 tag against `Cargo.toml`, the version's section of the changelog and the tag's
-ancestry on `main`, runs the CI gate, then publishes through crates.io trusted
+ancestry on `main`, runs the CI gate and the advisories check, then publishes through crates.io trusted
 publishing. The Worker in production is deployed from the tag by the stack's
 infra, not by this workflow. There are no earlier crates.io entries under this
 name or the old `rust-chaintracks`.

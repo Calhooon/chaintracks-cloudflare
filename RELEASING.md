@@ -13,6 +13,8 @@
    It prints the version's section of the changelog, the result of the publish dry run and the size
    of the `.crate` file in bytes, and fails where the section is absent or empty. It is also a check
    of every pull request that changes more than documents.
-4. **Tag** that commit of `main`, `v<version>`.
+4. **Ask the advisories before the tag**: `tools/gate.sh advisories` checks the lock against those
+   published today. No pull request runs it; the release does, and does not publish where it fails.
+5. **Tag** that commit of `main`, `v<version>`.
    [release.yml](.github/workflows/release.yml) checks the tag against `Cargo.toml`, the section and
-   `main`, runs the gate on the tag, then publishes.
+   `main`, runs the gate on the tag and the advisories check, then publishes.
