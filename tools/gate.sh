@@ -81,9 +81,10 @@ step_deny() {
 }
 
 # Not one of STEPS: its answer changes with the advisories published, not with the tree. So it blocks a
-# release (release.yml), and no pull request.
+# release (release.yml), and no pull request. It fails too where the registry's index or the database of
+# advisories cannot be read.
 step_advisories() {
-  check_policy advisories
+  check_policy --deny index-failure advisories
 }
 
 # The host's build covers all targets; wasm32's covers the library, as the tests are native.
@@ -218,7 +219,7 @@ build_worker() {
   fi
 }
 
-# check_policy <check> [<check>]: cargo-deny's checks of the lock by deny.toml, over every feature and every
+# check_policy [--deny <finding>] <check> [<check>]: cargo-deny's checks of the lock by deny.toml, over every feature and every
 # member of a workspace. The file is given by name, so no other is read in its place. A file of licence
 # exceptions the tool would still add to it, so none may be there: an exception stands in deny.toml.
 check_policy() {

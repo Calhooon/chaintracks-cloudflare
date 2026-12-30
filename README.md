@@ -269,8 +269,9 @@ The `deny` step holds the lock to the dependency policy, [deny.toml](deny.toml):
 which crates may be used and by whom, which licences, which sources. It judges
 every feature and every member of a workspace. An exception stands in that file with
 its reason; the step refuses a `deny.exceptions.toml`.
-`tools/gate.sh advisories` holds the lock to the published security advisories. It
-runs before a release publishes, which it blocks, and on no pull request.
+`tools/gate.sh advisories` holds the lock to the published security advisories, and
+fails where it cannot read them or the registry's index. It runs before a release
+publishes, which it blocks, and on no pull request.
 
 The `semver` step compares the crate's public API with the version last published
 on crates.io, each side built with its own lock: a change that would break a

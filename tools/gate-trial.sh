@@ -196,7 +196,7 @@ case "${0##*/} $*" in
     echo crate >"$CARGO_TARGET_DIR/package/crate-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml).crate" ;;
   'cargo-deny --version') echo "cargo-deny $CARGO_DENY" ;;
   'cargo-deny --locked --all-features --workspace --config deny.toml check bans licenses sources') fails deny 4 ;;
-  'cargo-deny --locked --all-features --workspace --config deny.toml check advisories') fails advisories 1 ;;
+  'cargo-deny --locked --all-features --workspace --config deny.toml check --deny index-failure advisories') fails advisories 1 ;;
   'cargo install '*) [ "$BROKEN" != tree-module ] || echo 'raise SystemExit(1)' | tee json.py >zipfile.py ;;
   'cargo-nextest nextest --version') echo "release: $NEXTEST" ;;
   'cargo-semver-checks semver-checks --version') echo "cargo-semver-checks $SEMVER_CHECKS" ;;
