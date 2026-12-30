@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.1] - 2026-12-30
+
+- **`/getInfo` gains `servedHeight`**: the height of the tip the routes serve, the height `/currentHeight` answers. It is absent while nothing is served. `heightLive` keeps its meaning, the height of the stored tip; the two differ only while the stored chain is re-validated.
+- **How a `rungTips` row tells a courier's claim from a header held here** is written down, by `chainWork` and `isActive` ([README.md](README.md), "Checked and claimed on `/getInfo`"; [docs/SPLITS.md](docs/SPLITS.md)). `chainWork` `null`: the row's hash and height are that courier's claim alone. `isActive` `true`: the header is on the active chain, at or below the checked height. `chainWork` present and `isActive` `false`: the header is held, off the checked active chain. The row itself is unchanged.
+- Three promises are held by tests: odd text in a root question (`/isValidRootForHeight`) keeps nothing, and the true roots beside it answer `true` before and after; on every route under `/admin/` a wrong token is 401 whatever its length, and a Worker with no `ADMIN_TOKEN` answers 503; during a bulk write `servedHeight` is the height `/currentHeight` answers.
+- bsv-rs stays at 0.12.1, and no other dependency's requirement moves.
+- A caller of any other route meets what it met before. No migration is added and `wrangler.toml` does not change.
+
 ## [0.9.0] - 2026-12-29
 
 - **bsv-rs 0.12.1.** The requirement is `0.12.1` (a caret requirement, `default-features = false`, `features = ["block"]`). What the Worker calls of it (the header frame, the compact target and chain work, the proof-of-work check, the difficulty rule, sha256, `Hash32` and `U256`) keeps its signatures.

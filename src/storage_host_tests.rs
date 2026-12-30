@@ -1218,9 +1218,9 @@ async fn height_bulk_is_0_every_height_is_served_from_the_one_store() {
 
 /// Every member `/getInfo` served at v0.7.7, with its JSON type, written out
 /// so a change that drops, renames or retypes one fails here; then the
-/// reference's members. The optional ones are absent until their record
-/// exists and keep their type when present.
-const GET_INFO_MEMBERS: [(&str, &str); 27] = [
+/// reference's members and `servedHeight`. The optional ones are absent until
+/// their record exists and keep their type when present.
+const GET_INFO_MEMBERS: [(&str, &str); 28] = [
     // Served at v0.7.7 on every answer.
     ("chain", "string"),
     ("heightLive", "number"),
@@ -1251,6 +1251,8 @@ const GET_INFO_MEMBERS: [(&str, &str); 27] = [
     ("bulkIngestors", "array"),
     ("liveIngestors", "array"),
     ("packages", "array"),
+    // This service's own: the height it serves.
+    ("servedHeight", "number"),
 ];
 
 fn json_type(value: &serde_json::Value) -> &'static str {
@@ -1299,6 +1301,7 @@ async fn get_info_keeps_every_member_it_served_at_v0_7_7_with_its_type() {
         validated_height: Some(3),
         validation_complete: Some(true),
         validation_fault: Some("fault".into()),
+        served_height: Some(3),
     };
     let full = serde_json::to_value(&full).unwrap();
     let served: Vec<(&str, &str)> = full

@@ -372,7 +372,8 @@ pub async fn get_info(db: &impl HeaderDb, chain: &Chain) -> worker::Result<Chain
     let count: Option<CountRow> = Query::new(SQL_COUNT_HEADERS).first(db).await?;
     let header_count = count.map(|c| c.cnt.unwrap_or(0.0) as u64).unwrap_or(0);
 
-    let tip_height = get_chain_tip_height(db).await?;
+    let stored_tip = find_chain_tip(db).await?.map(|t| t.height);
+    let tip_height = stored_tip.unwrap_or(0);
 
     // Freshness from sync_state (audit M6): the table is written on every
     // successful sync but was never read by any endpoint ; staleness was
@@ -464,15 +465,16 @@ pub async fn get_info(db: &impl HeaderDb, chain: &Chain) -> worker::Result<Chain
     let live_lag_blocks = last_seen_height.map(|seen| seen.saturating_sub(tip_height));
     // P0-4: the re-validation, loud on a read fault like the others (a
     // missing column names migration 0008 in `syncSchemaFault`).
-    let validation = match read_validation_state(db).await {
-        Ok(v) => Some(v),
+    let (validation, served_height) = match read_validation_and_served_height(db, stored_tip).await
+    {
+        Ok((v, served)) => (Some(v), served),
         Err(e) => {
             log_error!(
-                "get_info: validation state read failed (migration 0008 applied?): {}",
+                "get_info: validation state read failed (migrations 0008 and 0009 applied?): {}",
                 e
             );
             sync_schema_fault.get_or_insert_with(|| format!("{e}"));
-            None
+            (None, None)
         }
     };
     // #27: the pass stamp, loud on a read fault like the others (a missing
@@ -547,6 +549,7 @@ pub async fn get_info(db: &impl HeaderDb, chain: &Chain) -> worker::Result<Chain
         validated_height: validation.as_ref().and_then(|v| v.validated_height),
         validation_complete: validation.as_ref().map(|v| v.complete),
         validation_fault: validation.and_then(|v| v.fault),
+        served_height,
     })
 }
 
@@ -2082,6 +2085,39 @@ pub async fn served_ceiling_and_tip(db: &impl HeaderDb) -> worker::Result<(Ceili
         }
     };
     Ok((ceiling, row.tip_height.map(|h| h as u32)))
+}
+
+/// The re-validation state and the served tip's height in that one read
+/// (`/getInfo`): `servedHeight` is chosen as [`served_tip`] chooses, the
+/// stored tip where the ceiling admits it, else the view's row under it.
+async fn read_validation_and_served_height(
+    db: &impl HeaderDb,
+    stored_tip: Option<u32>,
+) -> worker::Result<(ValidationState, Option<u32>)> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        validated_height: Option<f64>,
+        validated_hash: Option<String>,
+        validation_fault: Option<String>,
+        validation_complete: Option<f64>,
+        tip_height: Option<f64>,
+    }
+    let row: Option<Row> = Query::new(SQL_CEILING_AND_TIP).first(db).await?;
+    let row = row.ok_or_else(|| worker::Error::RustError("sync_state row 1 is missing".into()))?;
+    let state = ValidationState {
+        validated_height: row.validated_height.map(|v| v as u32),
+        validated_hash: row.validated_hash,
+        fault: row.validation_fault,
+        complete: row.validation_complete.unwrap_or(0.0) as i64 == 1,
+    };
+    let served = match state.validated_height {
+        _ if state.complete => stored_tip,
+        Some(c) => stored_tip
+            .filter(|h| *h <= c)
+            .or(row.tip_height.map(|h| h as u32)),
+        None => None,
+    };
+    Ok((state, served))
 }
 
 /// The served headers at the heights of a JSON array (one bind), under the

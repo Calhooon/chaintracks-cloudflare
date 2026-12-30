@@ -24,13 +24,25 @@ The existing response gains one key, `rungTips`, an array. Each entry has:
 This is the latest tip, including a lower replacement after a provider
 reorganizes; it is not an all-time height maximum. A failed query retains
 the preceding observation and its timestamp. No observation yet means
-null hash, height, work and times, with `isActive: false`. A claimed tip
-that is absent, unlinked or above the verification ceiling has null work
-and header time and `isActive: false`. Its hash and height remain a provider
-claim. Work is never copied from a provider. The D1 sync table has one row
-per configured rung; a view joins current header work and active membership,
-so a later reorg cannot leave stale flags on `/getInfo`. Removed rungs are
-pruned on the next poll. Existing `lastSeenHeight` semantics are unchanged.
+null hash, height, work and times, with `isActive: false`. Work is never
+copied from a provider. The D1 sync table has one row per configured rung;
+a view joins current header work and active membership, so a later reorg
+cannot leave stale flags on `/getInfo`. Removed rungs are pruned on the next
+poll. Existing `lastSeenHeight` semantics are unchanged.
+
+`chainWork` and `isActive` tell a provider's claim from a header the store
+has checked:
+
+- `chainWork` is `null`: the row's hash and height are the provider's claim
+  alone. The store holds no header with that hash at that height, or holds
+  it above the verification ceiling, or holds it off the active chain with
+  no link to a stored parent. `time` is `null` and `isActive` is `false`.
+  With `hash` and `height` `null` too, the row holds no tip from that
+  provider.
+- `isActive` is `true`: the header is on the store's active chain, at or
+  below the verification ceiling.
+- `chainWork` is present and `isActive` is `false`: the store holds the
+  header, off its checked active chain.
 
 Each poll still asks every ladder rung for its tip. After normal catch-up,
 any advertised tip absent from the store is requested from that rung and
