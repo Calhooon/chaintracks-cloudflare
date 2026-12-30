@@ -126,6 +126,7 @@ trial 'the settings of Clippy, in two folders' 'builds 2 .clippy.toml, src/clipp
 trial 'the settings of Bun' 'builds 4 .env, .env.local, bunfig.toml, tests/tsconfig.json' 'for f in .env .env.local bunfig.toml tests/tsconfig.json; do : >$f; done'
 trial 'the dependency policy' 'builds 1 deny.toml' 'echo "# line" >>deny.toml'
 trial 'other names of the policy' 'builds 3 .cargo/deny.toml, .deny.toml, deny.exceptions.toml' 'mkdir -p .cargo; for f in .cargo/deny.toml .deny.toml deny.exceptions.toml; do : >$f; done'
+trial 'the lock of miniflare' 'builds 1 tools/miniflare/package-lock.json' 'echo >>tools/miniflare/package-lock.json'
 trial 'a toolchain file' 'builds 1 rust-toolchain.toml' ': >rust-toolchain.toml'
 trial 'a page named like a setting' 'nothing same' 'echo line >docs/rustfmt.toml.md'
 trial 'the README, a base without the script' 'builds unknown' "$readme" 'git rm -q tools/gate.sh'
@@ -196,14 +197,19 @@ case "${0##*/} $*" in
     echo crate >"$CARGO_TARGET_DIR/package/crate-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml).crate" ;;
   'cargo metadata --format-version 1 --locked --all-features')
     fails metadata 101
-    # The crate here, one from the registry, and one in a folder: a member of the workspace, or no member.
-    member=',"kept"'
-    [ "$BROKEN" != path-crate ] || member=
-    echo '{"workspace_root":"'"$PWD"'","workspace_members":["here"'"$member"'],"packages":[
+    # The crate here and one in a folder, both members of the workspace, and one from the registry.
+    kept='{"id":"kept","name":"kept","version":"0.1.0","source":null,"manifest_path":"'"$PWD"'/kept/Cargo.toml"}'
+    members='"here","kept"' more=,$kept
+    case $BROKEN in
+      path-crate) more+=,${kept//kept/loose} ;;
+      new-member) more+=,${kept//kept/loose} members+=',"loose"' ;;
+      lost-member) more='' members='"here"' ;;
+    esac
+    echo '{"workspace_root":"'"$PWD"'","workspace_members":['"$members"'],"packages":[
       {"id":"here","name":"here","version":"0.1.0","source":null,"manifest_path":"'"$PWD"'/Cargo.toml"},
-      {"id":"registry","name":"other","version":"0.1.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/other/Cargo.toml"},
-      {"id":"kept","name":"kept","version":"0.1.0","source":null,"manifest_path":"'"$PWD"'/kept/Cargo.toml"}]}'
-    mkdir -p kept
+      {"id":"registry","name":"other","version":"0.1.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/other/Cargo.toml"}'"$more"']}'
+    mkdir -p kept loose
+    : >loose/Cargo.toml
     [ "$BROKEN" != member-replace ] || printf '[replace]\n' >kept/Cargo.toml
     [ -e kept/Cargo.toml ] || : >kept/Cargo.toml ;;
   'cargo-deny --version') echo "cargo-deny $CARGO_DENY" ;;
@@ -235,7 +241,11 @@ case "${0##*/} $*" in
     mkdir -p build
     echo worker >build/index.js
     [ "$BROKEN" != too-big ] || head -c "$WORKER_BOUND" /dev/zero >>build/index.js ;;
-  'npm install '*) ;;
+  'npm ci --prefix '*)
+    fails npm 1
+    fails another-lock 1
+    cmp -s tools/miniflare/package-lock.json "$3/package-lock.json" || exit 70
+    mkdir -p "$3/node_modules" ;;
   'git -C '*/ts-stack' '*) ;;
   'git '*) exec "$REAL_GIT" "$@" ;;
   'node -p '*) if [ "$BROKEN" = miniflare ]; then echo 0; else echo "$MINIFLARE"; fi ;;
@@ -252,7 +262,7 @@ eval "$(grep -E '^(LIBRARY|NEXTEST|CARGO_DENY|SEMVER_CHECKS|WORKER_BUILD|MINIFLA
 export LIBRARY NEXTEST CARGO_DENY SEMVER_CHECKS WORKER_BUILD MINIFLARE BUN WORKER_BOUND
 
 # cargo-deny and Bun each come from an archive held to its hash: the stand-in's own archives, for the stand-in
-# of curl, and their hashes in the script that is tried.
+# of curl, and their hashes in the script that is tried; there too the names of the stand-in's members.
 for name in $(sed -n '/^install_cargo_deny()/,/^}/s/.* name=\([^ ]*\) hash=.*/\1/p' tools/gate.sh); do
   mkdir -p "$W/deny/cargo-deny-$CARGO_DENY-$name"
   cp "$W/stand-in" "$W/deny/cargo-deny-$CARGO_DENY-$name/cargo-deny"
@@ -269,9 +279,9 @@ export BUN_FILE
 (cd "$W/bun" && python3 -I -m zipfile -c "$BUN_FILE" bun-*)
 sed -e "/^install_cargo_deny()/,/^}/s/hash=[0-9a-f]\{64\}/hash=$(shasum -a 256 "$DENY_FILE" | cut -d' ' -f1)/" \
   -e "/^install_bun()/,/^}/s/hash=[0-9a-f]\{64\}/hash=$(shasum -a 256 "$BUN_FILE" | cut -d' ' -f1)/" \
-  tools/gate.sh >"$W/edited"
+  -e 's/^MEMBERS=.*/MEMBERS=(here kept)/' tools/gate.sh >"$W/edited"
 cat "$W/edited" >tools/gate.sh
-git commit -qam 'the hashes of the stand-ins'
+git commit -qam 'the hashes and the names of the stand-ins'
 KIT=$(git rev-parse HEAD)
 
 # A published package, for the stand-in of curl.
@@ -318,6 +328,8 @@ breaks() {
       replace-table) printf '\n[replace]\n' >>Cargo.toml ;;
       archive) echo >"$W/tools/cargo-deny.tar.gz" ;;
       bun-archive) echo >"$W/tools/bun.zip" ;;
+      npm) rm -rf "$W/tools/node" ;;
+      another-lock) mkdir -p "$W/tools/node/node_modules"; echo {} >"$W/tools/node/node_modules/installed-lock.json" ;;
       'nothing, but another Bun is cached')
         printf '#!/bin/sh\n[ "$1" = --version ] || exit 70\necho %s\n' "$BUN" >"$W/tools/bin/bun" ;;
       'nothing, but another tool is cached')
@@ -349,6 +361,10 @@ says nothing deny 'gate: 3 packages: 2 of the workspace, the others from outside
 # The advisories are a release's: called by name, and no step of a pull request.
 answer 'advisories among the steps' 0 "$(tools/gate.sh --list | grep -cx advisories || true)"
 
+# The key of the worker job's cache holds the hash of miniflare's lock.
+hash=$(shasum -a 256 tools/miniflare/package-lock.json)
+answer 'keys that name the lock of miniflare' 1 "$(tools/gate.sh --plan worker | grep -c "^tools=.*${hash%% *}" || true)"
+
 breaks nextest 100 test
 breaks clippy 101 clippy
 breaks fmt 1 fmt
@@ -359,6 +375,8 @@ for file in deny.exceptions.toml .deny.exceptions.toml .cargo/deny.exceptions.to
 done
 breaks metadata 101 deny
 breaks path-crate 1 deny
+breaks new-member 1 deny
+breaks lost-member 1 deny
 breaks patch-table 1 deny
 breaks patch-key 1 deny
 breaks replace-table 1 deny
@@ -382,6 +400,8 @@ breaks 'nothing, but another Bun is cached' 0 reference-client
 breaks witness 1 worker
 breaks node 1 worker
 breaks miniflare 1 worker
+breaks npm 1 worker
+breaks another-lock 1 worker
 breaks tracked-file 1 wasm32
 breaks too-big 1 wasm32
 breaks tree-module 0 semver worker

@@ -19,6 +19,10 @@ set -euo pipefail
 CRATE=bsv-chaintracks-cloudflare
 LIBRARY=rust_chaintracks
 
+# The members of the workspace, every one by its name: `deny` fails on one that is not here, and on a name
+# here that is no member. So a folder becomes a member by a change of this file.
+MEMBERS=("$CRATE")
+
 # The pinned versions: a change here moves the desk, the hosted jobs and their caches together.
 RUST=1.95.0
 NODE=22 # the hosted jobs' Node; at a desk, this or a later one
@@ -26,7 +30,7 @@ NEXTEST=0.9.150
 CARGO_DENY=0.20.2 # its archives' hashes stand in install_cargo_deny
 SEMVER_CHECKS=0.52.0
 WORKER_BUILD=0.7.5 # goes with the worker crate in Cargo.lock
-MINIFLARE=4.20260426.0
+MINIFLARE=4.20260426.0 # its lock, of every package beneath it, stands in tools/miniflare
 BUN=1.5.0 # its archives' hashes stand in install_bun
 
 # The most a Worker may weigh, in bytes: 64 MiB of modules before compression, on the paid plan (this
@@ -222,23 +226,30 @@ build_worker() {
 }
 
 # Every package comes from a registry or is a member of the workspace, over every feature and every target:
-# none from a folder outside it, and no manifest holds a [patch] or a [replace] table. (Which registry, and
-# that none comes from git, is deny.toml's `sources`.) It names all it refuses.
+# none from a folder outside it. The members are those that MEMBERS names, no more and no fewer, and no
+# manifest holds a [patch] or a [replace] table. (Which registry, and that none comes from git, is
+# deny.toml's `sources`.) It names all it refuses.
 check_origins() {
   local graph=$CARGO_TARGET_DIR/metadata.json
   cargo metadata --format-version 1 --locked --all-features >"$graph" || return
-  python3 -I - "$graph" <<'PY'
+  python3 -I - "$graph" "${MEMBERS[@]}" <<'PY'
 import json, os, sys, tomllib
 graph = json.load(open(sys.argv[1]))
 members = set(graph['workspace_members'])
 manifests = {os.path.join(graph['workspace_root'], 'Cargo.toml')}
+named, held = set(sys.argv[2:]), set()
 refused = []
 for package in graph['packages']:
     if package['id'] in members:
         manifests.add(package['manifest_path'])
+        held.add(package['name'])
+        if package['name'] not in named:
+            refused.append(f"{package['name']} in {os.path.dirname(package['manifest_path'])} is a member of the workspace "
+                           "that MEMBERS in tools/gate.sh does not name")
     elif package['source'] is None:
         refused.append(f"{package['name']} {package['version']} comes from {os.path.dirname(package['manifest_path'])}: "
                        "a package comes from the registry or is a member of the workspace")
+refused += [f'{name} is no member of the workspace, and MEMBERS in tools/gate.sh names it' for name in sorted(named - held)]
 for manifest in sorted(manifests):
     with open(manifest, 'rb') as file:
         tables = tomllib.load(file)
@@ -336,7 +347,7 @@ worker_modules() {
 # the archive is what is kept, held to its hash and unpacked anew at every use, so the tool that runs is
 # the one the hash names. The others are installed where their version is missing: cargo builds each from
 # the registry by the lock in its own package, and does nothing where its record already names the version
-# asked for; npm installs miniflare.
+# asked for; npm installs miniflare and all beneath it by the lock in tools/miniflare.
 install_nextest() {
   cargo install --locked --root "$TOOLS" "cargo-nextest@$NEXTEST" || return
   check_version cargo-nextest "$NEXTEST" "$TOOLS/bin/cargo-nextest" nextest --version
@@ -365,9 +376,16 @@ install_worker_build() {
   cargo install --locked --root "$TOOLS" "worker-build@$WORKER_BUILD" || return
   check_version worker-build "$WORKER_BUILD" "$TOOLS/bin/worker-build" --version
 }
+# `npm ci` installs what the lock names and nothing else, and fails where the lock and its package.json
+# differ. The lock it went by is kept in node_modules, which npm empties first: it is there only after an
+# install that ended well, and another lock installs anew.
 install_miniflare() {
-  if [ "$(miniflare_version 2>/dev/null)" != "$MINIFLARE" ]; then
-    npm install --prefix "$TOOLS/node" --no-save --package-lock=false "miniflare@$MINIFLARE" || return
+  local lock=tools/miniflare/package-lock.json home=$TOOLS/node
+  if ! cmp -s "$lock" "$home/node_modules/installed-lock.json"; then
+    mkdir -p "$home" || return
+    cp tools/miniflare/package.json "$lock" "$home" || return
+    npm ci --prefix "$home" || return
+    cp "$lock" "$home/node_modules/installed-lock.json" || return
   fi
   check_version miniflare "$MINIFLARE" miniflare_version
 }
@@ -427,16 +445,18 @@ check_version() {
 }
 
 # For a hosted job: the versions its setup installs and the key of its tools' cache (their names and
-# versions).
+# versions, and the hash of miniflare's lock).
 plan() {
-  local tools=
+  local tools= lock
   case $1 in
     deny | advisories) tools=-cargo-deny-$CARGO_DENY ;;
     semver) tools=-semver-checks-$SEMVER_CHECKS ;;
     test) tools=-nextest-$NEXTEST ;;
     wasm32) tools=-worker-build-$WORKER_BUILD ;;
     reference-client) tools=-bun-archive-$BUN-ts-stack-$(reference_pin) || return ;;
-    worker) tools=-nextest-$NEXTEST-worker-build-$WORKER_BUILD-miniflare-$MINIFLARE ;;
+    worker)
+      lock=$(shasum -a 256 tools/miniflare/package-lock.json) || return
+      tools=-nextest-$NEXTEST-worker-build-$WORKER_BUILD-miniflare-$MINIFLARE-lock-${lock%% *} ;;
   esac
   echo "rust=$RUST"
   echo "node=$NODE"

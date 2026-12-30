@@ -235,7 +235,11 @@ tools itself, under the target directory. cargo-deny and Bun come as release arc
 the archive is kept, held to the hash in the script and unpacked at every use.
 nextest, cargo-semver-checks and worker-build are built by `cargo install --locked` at
 the version in the script, by the lock each one's own package holds. npm installs
-miniflare at the version in the script.
+miniflare, and every package beneath it, by the lock in
+[tools/miniflare](tools/miniflare/package-lock.json). The three tools cargo builds, and the
+reference's repository at its pinned commit, are installed only where that version or commit
+is missing: a hosted job keeps them in a cache, which main's own runs write, and a pull
+request for itself alone.
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
 each, on pull requests, on a merge queue's groups, on main and on a release tag. A
@@ -272,9 +276,10 @@ behavior.
 The `deny` step holds the lock to the dependency policy, [deny.toml](deny.toml):
 which crates may be used and by whom, which licences, which sources. It judges
 every feature and every member of a workspace. Every package comes from the registry
-or is a member of the workspace: the step names one that comes from a folder outside
-it, and refuses a `[patch]` or `[replace]` table in a manifest. An exception stands in that file with
-its reason; the step refuses a `deny.exceptions.toml`.
+or is a member of the workspace, and the script holds the members' names: the step names
+a package that comes from a folder outside the workspace and a member that is not on
+that list, and refuses a `[patch]` or `[replace]` table in a manifest. An exception to
+the policy stands in `deny.toml` with its reason; the step refuses a `deny.exceptions.toml`.
 `tools/gate.sh advisories` holds the lock to the published security advisories, and
 fails where it cannot read them or the registry's index. It runs before a release
 publishes, which it blocks, and on no pull request.
