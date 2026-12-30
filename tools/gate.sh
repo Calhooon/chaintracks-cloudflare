@@ -17,10 +17,11 @@ set -euo pipefail
 RUST=1.95.0
 NODE=22 # the hosted jobs' Node; at a desk, this or a later one
 NEXTEST=0.9.150
+SEMVER_CHECKS=0.52.0
 WORKER_BUILD=0.7.5 # goes with the worker crate in Cargo.lock
 MINIFLARE=4.20260426.0
 
-STEPS=(scrub fmt clippy test wasm32 worker)
+STEPS=(scrub fmt clippy semver test wasm32 worker)
 
 # The documents: a pull request to the default branch that changes nothing else builds nothing. An
 # allow list, so a file it does not name builds. No test and no build reads one of these. A change
@@ -59,6 +60,13 @@ step_fmt() {
 step_clippy() {
   cargo clippy --locked --all-targets --all-features -- -D warnings || return
   cargo clippy --locked --all-features --target wasm32-unknown-unknown --lib -- -D warnings
+}
+
+# The crate's public API against the version last published on crates.io, which the log names: a change
+# that breaks a caller fails until the version in Cargo.toml says so.
+step_semver() {
+  install_semver_checks || return
+  "$TOOLS/bin/cargo-semver-checks" semver-checks
 }
 
 step_test() {
@@ -130,6 +138,10 @@ install_nextest() {
   cargo install --locked --root "$TOOLS" "cargo-nextest@$NEXTEST" || return
   check_version cargo-nextest "$NEXTEST" "$TOOLS/bin/cargo-nextest" nextest --version
 }
+install_semver_checks() {
+  cargo install --locked --root "$TOOLS" "cargo-semver-checks@$SEMVER_CHECKS" || return
+  check_version cargo-semver-checks "$SEMVER_CHECKS" "$TOOLS/bin/cargo-semver-checks" semver-checks --version
+}
 install_worker_build() {
   cargo install --locked --root "$TOOLS" "worker-build@$WORKER_BUILD" || return
   check_version worker-build "$WORKER_BUILD" "$TOOLS/bin/worker-build" --version
@@ -145,13 +157,14 @@ miniflare_version() {
 }
 
 # check_version <tool> <pinned version> <command that prints the tool's own>: the answer is that
-# version alone, or holds it on a line `release: <version>`, as nextest's does.
+# version alone, or last on its first line, or on a line `release: <version>`, as nextest's is.
 check_version() {
   local tool=$1 pin=$2 have
   shift 2
   have=$("$@") || have=
   have=${have##*release: }
   have=${have%%$'\n'*}
+  have=${have##* }
   if [ "$have" != "$pin" ]; then
     echo "gate: $tool in $TOOLS says it is '$have', not $pin; remove it there, or its cache entry" >&2
     return 1
@@ -164,6 +177,7 @@ check_version() {
 plan() {
   local tools=
   case $1 in
+    semver) tools=-semver-checks-$SEMVER_CHECKS ;;
     test) tools=-nextest-$NEXTEST ;;
     wasm32) tools=-worker-build-$WORKER_BUILD ;;
     worker) tools=-nextest-$NEXTEST-worker-build-$WORKER_BUILD-miniflare-$MINIFLARE ;;

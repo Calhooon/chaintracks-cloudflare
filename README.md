@@ -262,6 +262,10 @@ event test requires the generated witness; the bootstrap test downloads bulk
 header fixtures. Host tests alone do not establish the compiled Worker's
 behavior.
 
+The `semver` step compares the crate's public API with the version last published
+on crates.io: a change that would break a caller fails until the version in
+`Cargo.toml` says so.
+
 ## Releases
 
 A pull request puts its notes in a file of its own under
