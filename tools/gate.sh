@@ -8,9 +8,9 @@
 #                                  asks the copy its pull request is to merge into, not its own
 #   tools/gate.sh --gate-changed   true where a pull request changes the gate itself, then the files
 #                                  it changes there, one a line; else false; asked of the same copy
-# It needs git, python3, rustup, for `worker` Node and npm, for `reference-client` curl and shasum. The other tools are installed at the
-# versions below into GATE_TOOLS (an absolute path; default: gate-tools in the target directory),
-# never into ~/.cargo.
+# It needs git, python3, rustup, for `worker` Node and npm, for `reference-client` curl and shasum.
+# The other tools are installed at the versions below into GATE_TOOLS (an absolute path; default:
+# gate-tools in the target directory), never into ~/.cargo.
 set -euo pipefail
 
 # The pinned versions: a change here moves the desk, the hosted jobs and their caches together.
@@ -47,8 +47,9 @@ GATE='^"?((tools|\.github|\.config|\.cargo)(/|"?$)|\.gitmodules"?$|(.*/)?(\.gita
 # The steps. In one of several commands each command but the last ends in `|| return`, so that the
 # first failure is the step's own, whatever the shell's options and however the step is called.
 
-# The tree, and the lines added since the base: a pull request's or a push's base (BASE_SHA), the
-# previous release on a tag, origin/main at a desk; the whole history where that base is not here.
+# The tree, and the lines added since the base: a pull request's, a merge group's or a push's base
+# (BASE_SHA), the previous release on a tag, origin/main at a desk; the whole history where that base
+# is not here.
 step_scrub() {
   local base=${BASE_SHA-origin/main}
   if [ "${REF_TYPE:-}" = tag ]; then

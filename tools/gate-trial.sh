@@ -122,6 +122,7 @@ trial 'a page named like a setting' 'nothing same' 'echo line >docs/rustfmt.toml
 trial 'the README, a base without the script' 'builds unknown' "$readme" 'git rm -q tools/gate.sh'
 trial 'the README, a base whose script fails' 'builds unknown' "$readme" 'echo "exit 3" >tools/gate.sh'
 trial 'the README, on a push' 'builds unknown' "$readme" '' '' push
+trial 'the README, in a merge queue' 'builds unknown' "$readme" '' '' merge_group
 
 # The steps, with stand-ins for every tool (git's own answers for all but the reference's repository): each fails in turn, and its failure must be the script's
 # exit, under the script's own shell options and without `-e`.
