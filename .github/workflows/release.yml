@@ -21,7 +21,7 @@ jobs:
           fetch-depth: 0
       - name: Check version and main ancestry
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import os, tomllib
           version = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
           assert os.environ["GITHUB_REF_NAME"] == f"v{version}", "tag must equal the manifest version"
@@ -72,7 +72,7 @@ jobs:
         id: auth
       - name: Publish (skipped when the index already holds this version, so a re-run of the tag's workflow stays green)
         run: |
-          NAME=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import sys,json; print(json.load(sys.stdin)["packages"][0]["name"])')
+          NAME=$(cargo metadata --no-deps --format-version 1 | python3 -I -c 'import sys,json; print(json.load(sys.stdin)["packages"][0]["name"])')
           VERSION="${GITHUB_REF_NAME#v}"
           if curl -fsS "https://crates.io/api/v1/crates/$NAME/$VERSION" -A "$NAME release workflow" >/dev/null 2>&1; then
             echo "$NAME $VERSION is already on crates.io; nothing to publish"
