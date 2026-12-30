@@ -21,12 +21,13 @@ SEMVER_CHECKS=0.52.0
 WORKER_BUILD=0.7.5 # goes with the worker crate in Cargo.lock
 MINIFLARE=4.20260426.0
 
-STEPS=(scrub fmt clippy semver test wasm32 worker)
+STEPS=(scrub fmt clippy semver test package wasm32 worker)
 
 # The documents: a pull request to the default branch that changes nothing else builds nothing. An
-# allow list, so a file it does not name builds. No test and no build reads one of these. A change
-# of this list, or of docs_only below, counts once it is on the default branch.
-DOCS='^(README|CHANGELOG|NORTH-STAR)\.md$|^(docs|changelog\.d)/[^/]+\.md$'
+# allow list, so a file it does not name builds. No test and no build reads what one of these says;
+# the package holds some of them, so one taken away builds. (CHANGELOG.md is not one: `package` reads
+# it.) A change of this list, or of docs_only below, counts once it is on the default branch.
+DOCS='^(README|NORTH-STAR|RELEASING)\.md$|^(docs|changelog\.d)/[^/]+\.md$'
 
 # The gate's own files: a pull request that changes one names it in every job, for a person to read.
 # The rule that makes the list: every file whose change can alter what the steps run or how they
@@ -73,6 +74,21 @@ step_test() {
   install_nextest || return
   run_nextest || return
   cargo test --locked --doc
+}
+
+# What a release would publish, read before its tag: the version's section of CHANGELOG.md, which must
+# say something, the publish dry run and the size of the package it makes. At a desk a person may have
+# edits in hand; a hosted job's tree is the commit.
+step_package() {
+  local version crate dirty=--allow-dirty
+  [ "${GITHUB_ACTIONS:-}" != true ] || dirty=
+  version=$(cargo pkgid --locked) || return
+  version=${version##*[#@]}
+  tools/changelog.py section "$version" || return
+  cargo publish --dry-run --locked $dirty || return
+  crate=$(echo "$CARGO_TARGET_DIR"/package/*-"$version".crate)
+  echo "gate: ${crate##*/} is $(($(wc -c <"$crate"))) bytes" || return
+  test -s "$crate"
 }
 
 step_wasm32() {
@@ -188,22 +204,24 @@ plan() {
 }
 
 # The files a pull request changes, from its merge commit: a rename as both its names, a submodule
-# as its folder. It fails on anything else.
+# as its folder; with a --diff-filter, those of its kinds. It fails on anything else.
 changed_files() {
   [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || return 1
   git rev-parse --quiet --verify 'HEAD^2' >/dev/null || return 1
-  git diff --name-only --no-renames --ignore-submodules=none 'HEAD^1' HEAD
+  git diff --name-only --no-renames --ignore-submodules=none "$@" 'HEAD^1' HEAD
 }
 
 # True only for the merge commit of a pull request to the default branch (DEFAULT_BRANCH, which the
-# workflow takes from the event) whose every changed file is a document. Whatever is missing
-# or cannot be read counts as a change that builds.
+# workflow takes from the event) whose every changed file is a document, none of them taken away or
+# made another kind of file. Whatever is missing or cannot be read counts as a change that builds.
 docs_only() {
-  local changed other=0
+  local changed gone other=0
   [ -n "${DEFAULT_BRANCH:-}" ] || return 1
   [ "${GITHUB_BASE_REF:-}" = "$DEFAULT_BRANCH" ] || return 1
   changed=$(changed_files) || return 1
   [ -n "$changed" ] || return 1
+  gone=$(changed_files --diff-filter=DT) || return 1
+  [ -z "$gone" ] || return 1
   grep -qvE "$DOCS" <<<"$changed" || other=$?
   [ "$other" -eq 1 ] # 1: no line outside the list; 0: there is one; 2: grep failed
 }
