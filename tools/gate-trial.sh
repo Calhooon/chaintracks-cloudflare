@@ -158,7 +158,12 @@ case "${0##*/} $*" in
     echo {} >"$CARGO_TARGET_DIR/doc/$LIBRARY.json" ;;
   'cargo-semver-checks semver-checks --baseline-rustdoc '*) fails semver-checks 100 ;;
   'cargo-nextest nextest run '*) fails nextest 100; [ -z "${LANE32_WITNESS_FILE:-}" ] || echo {} >"$LANE32_WITNESS_FILE" ;;
-  'worker-build '*) fails worker-build 1; [ "$BROKEN" != tracked-file ] || echo >>Cargo.lock ;;
+  'worker-build '*)
+    fails worker-build 1
+    [ "$BROKEN" != tracked-file ] || echo >>Cargo.lock
+    mkdir -p build
+    echo worker >build/index.js
+    [ "$BROKEN" != too-big ] || head -c "$WORKER_BOUND" /dev/zero >>build/index.js ;;
   'npm install '*) ;;
   'node -p '*) if [ "$BROKEN" = miniflare ]; then echo 0; else echo "$MINIFLARE"; fi ;;
   'node tests/'*) fails node 1 ;;
@@ -168,8 +173,8 @@ SH
 chmod +x "$W/stand-in"
 for tool in cargo node npm curl; do cp "$W/stand-in" "$W/bin/$tool"; done
 for tool in cargo-nextest cargo-semver-checks worker-build; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
-eval "$(grep -E '^(LIBRARY|NEXTEST|SEMVER_CHECKS|WORKER_BUILD|MINIFLARE)=' tools/gate.sh)"
-export LIBRARY NEXTEST SEMVER_CHECKS WORKER_BUILD MINIFLARE
+eval "$(grep -E '^(LIBRARY|NEXTEST|SEMVER_CHECKS|WORKER_BUILD|MINIFLARE|WORKER_BOUND)=' tools/gate.sh)"
+export LIBRARY NEXTEST SEMVER_CHECKS WORKER_BUILD MINIFLARE WORKER_BOUND
 
 # A published package, for the stand-in of curl.
 mkdir -p "$W/crate-0.1.0"
@@ -212,5 +217,6 @@ breaks worker-build 1 wasm32
 breaks node 1 worker
 breaks miniflare 1 worker
 breaks tracked-file 1 wasm32
+breaks too-big 1 wasm32
 breaks nothing 0 fmt clippy semver test package wasm32 worker
 exit "$FAIL"
