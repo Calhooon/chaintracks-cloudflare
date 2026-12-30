@@ -236,7 +236,10 @@ the archive is kept, held to the hash in the script and unpacked at every use.
 nextest, cargo-semver-checks and worker-build are built by `cargo install --locked` at
 the version in the script, by the lock each one's own package holds. npm installs
 miniflare, and every package beneath it, by the lock in
-[tools/miniflare](tools/miniflare/package-lock.json).
+[tools/miniflare](tools/miniflare/package-lock.json). The three tools cargo builds, and the
+reference's repository at its pinned commit, are installed only where that version or commit
+is missing: a hosted job keeps them in a cache, which main's own runs write, and a pull
+request for itself alone.
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
 each, on pull requests, on a merge queue's groups, on main and on a release tag. A
