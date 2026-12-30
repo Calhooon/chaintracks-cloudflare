@@ -240,12 +240,20 @@ builds whole. Main's own copy of the script decides which files are documents, s
 a change of that list holds once it is merged. `scrub`, which looks for
 identifiers, keys and tokens, runs on all of them.
 
-Every test runs once: the gate ignores a default filter and retries nothing,
-whatever a nextest configuration says. A pull request that changes the gate
-itself (the script, `.github/`, `.config/nextest.toml` or `.gitmodules`) carries
-a warning in every check that says to read those files line by line.
+A default filter leaves no test out, and a failing test is not retried: the gate
+gives nextest an empty configuration in place of `.config/nextest.toml`. A pull
+request that changes one of the gate's own files carries a warning in every check
+that names the files it changes, to be read line by line. Those files are all of
+`tools/`, `.github/`, `.config/` and `.cargo/`, `.gitmodules`, and in any folder
+`.gitattributes` and the settings of rustfmt and Clippy. The sources, the tests,
+the manifests and the lock are not among them: they are always built whole.
+
+The checks of a pull request ran on the base it had then: after its base is
+changed, push to it again before it is merged.
+
 [tools/gate-trial.sh](tools/gate-trial.sh) shows, without a build, what a hosted
-job decides for each kind of change.
+job decides for each kind of change and that a failed command fails its step. It
+needs git and python3, no package, and works only in a folder it makes.
 
 The `worker` step writes the chain-event witness, then runs every script of
 [tests](tests) against the compiled Worker. The scripts cover bootstrap, link
