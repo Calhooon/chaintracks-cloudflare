@@ -235,7 +235,8 @@ tools itself, under the target directory. cargo-deny and Bun come as release arc
 the archive is kept, held to the hash in the script and unpacked at every use.
 nextest, cargo-semver-checks and worker-build are built by `cargo install --locked` at
 the version in the script, by the lock each one's own package holds. npm installs
-miniflare at the version in the script.
+miniflare, and every package beneath it, by the lock in
+[tools/miniflare](tools/miniflare/package-lock.json).
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
 each, on pull requests, on a merge queue's groups, on main and on a release tag. A

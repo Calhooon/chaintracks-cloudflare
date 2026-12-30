@@ -126,6 +126,7 @@ trial 'the settings of Clippy, in two folders' 'builds 2 .clippy.toml, src/clipp
 trial 'the settings of Bun' 'builds 4 .env, .env.local, bunfig.toml, tests/tsconfig.json' 'for f in .env .env.local bunfig.toml tests/tsconfig.json; do : >$f; done'
 trial 'the dependency policy' 'builds 1 deny.toml' 'echo "# line" >>deny.toml'
 trial 'other names of the policy' 'builds 3 .cargo/deny.toml, .deny.toml, deny.exceptions.toml' 'mkdir -p .cargo; for f in .cargo/deny.toml .deny.toml deny.exceptions.toml; do : >$f; done'
+trial 'the lock of miniflare' 'builds 1 tools/miniflare/package-lock.json' 'echo >>tools/miniflare/package-lock.json'
 trial 'a toolchain file' 'builds 1 rust-toolchain.toml' ': >rust-toolchain.toml'
 trial 'a page named like a setting' 'nothing same' 'echo line >docs/rustfmt.toml.md'
 trial 'the README, a base without the script' 'builds unknown' "$readme" 'git rm -q tools/gate.sh'
@@ -240,7 +241,11 @@ case "${0##*/} $*" in
     mkdir -p build
     echo worker >build/index.js
     [ "$BROKEN" != too-big ] || head -c "$WORKER_BOUND" /dev/zero >>build/index.js ;;
-  'npm install '*) ;;
+  'npm ci --prefix '*)
+    fails npm 1
+    fails another-lock 1
+    cmp -s tools/miniflare/package-lock.json "$3/package-lock.json" || exit 70
+    mkdir -p "$3/node_modules" ;;
   'git -C '*/ts-stack' '*) ;;
   'git '*) exec "$REAL_GIT" "$@" ;;
   'node -p '*) if [ "$BROKEN" = miniflare ]; then echo 0; else echo "$MINIFLARE"; fi ;;
@@ -323,6 +328,8 @@ breaks() {
       replace-table) printf '\n[replace]\n' >>Cargo.toml ;;
       archive) echo >"$W/tools/cargo-deny.tar.gz" ;;
       bun-archive) echo >"$W/tools/bun.zip" ;;
+      npm) rm -rf "$W/tools/node" ;;
+      another-lock) mkdir -p "$W/tools/node/node_modules"; echo {} >"$W/tools/node/node_modules/installed-lock.json" ;;
       'nothing, but another Bun is cached')
         printf '#!/bin/sh\n[ "$1" = --version ] || exit 70\necho %s\n' "$BUN" >"$W/tools/bin/bun" ;;
       'nothing, but another tool is cached')
@@ -353,6 +360,10 @@ says nothing deny 'gate: 3 packages: 2 of the workspace, the others from outside
 
 # The advisories are a release's: called by name, and no step of a pull request.
 answer 'advisories among the steps' 0 "$(tools/gate.sh --list | grep -cx advisories || true)"
+
+# The key of the worker job's cache holds the hash of miniflare's lock.
+hash=$(shasum -a 256 tools/miniflare/package-lock.json)
+answer 'keys that name the lock of miniflare' 1 "$(tools/gate.sh --plan worker | grep -c "^tools=.*${hash%% *}" || true)"
 
 breaks nextest 100 test
 breaks clippy 101 clippy
@@ -389,6 +400,8 @@ breaks 'nothing, but another Bun is cached' 0 reference-client
 breaks witness 1 worker
 breaks node 1 worker
 breaks miniflare 1 worker
+breaks npm 1 worker
+breaks another-lock 1 worker
 breaks tracked-file 1 wasm32
 breaks too-big 1 wasm32
 breaks tree-module 0 semver worker
