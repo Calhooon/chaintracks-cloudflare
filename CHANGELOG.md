@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.9.2] - 2026-12-30
+
+- **The Worker is built with `url` 2.5.9** (and `form_urlencoded` 1.2.3), **`serde` 1.0.230** (with `serde_core` and `serde_derive`) **and `pin-project-lite` 0.2.19.** No dependency's requirement moves: a build that depends on the crate chooses by its own lock.
+- The tests' SQLite binding is `rusqlite` 0.41 (`libsqlite3-sys` 0.39.1). It is a development dependency and is not in the Worker.
+- A caller meets what it met before. No migration is added and `wrangler.toml` does not change.
+
 ## [0.9.1] - 2026-12-30
 
 - **`/getInfo` gains `servedHeight`**: the height of the tip the routes serve, the height `/currentHeight` answers. It is absent while nothing is served. `heightLive` keeps its meaning, the height of the stored tip; the two differ only while the stored chain is re-validated.
