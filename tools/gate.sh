@@ -81,7 +81,9 @@ step_clippy() {
 step_semver() {
   local published=$CARGO_TARGET_DIR/published
   install_semver_checks || return
-  fetch_published "$published" || return
+  mkdir -p "$published" || return
+  git archive 'HEAD^1' | tar -x -C "$published" || return
+  echo "gate: a trial: compared with the base of this pull request, $(git rev-parse 'HEAD^1')"
   describe_api "$published/Cargo.toml" "$CARGO_TARGET_DIR/api-published.json" || return
   describe_api Cargo.toml "$CARGO_TARGET_DIR/api.json" || return
   "$TOOLS/bin/cargo-semver-checks" semver-checks \

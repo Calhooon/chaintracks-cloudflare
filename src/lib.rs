@@ -119,3 +119,6 @@ async fn scheduled(_event: ScheduledEvent, env: Env, _ctx: ScheduleContext) {
         console_log!("Cron sync error: {e:?}");
     }
 }
+
+/// A public item, for a trial.
+pub fn trial_item() {}
