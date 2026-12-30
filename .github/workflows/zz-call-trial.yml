@@ -1,0 +1,11 @@
+# A trial: the gate as a called workflow, in the form release.yml calls it. Not to be merged.
+name: call-trial
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
