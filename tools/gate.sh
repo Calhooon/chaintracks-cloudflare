@@ -9,7 +9,7 @@
 #                                  asks the copy its pull request is to merge into, not its own
 #   tools/gate.sh --gate-changed   true where a pull request changes the gate itself, then the files
 #                                  it changes there, one a line; else false; asked of the same copy
-# It needs git, python3, rustup, for `worker` Node and npm, for `deny`, `semver` and `reference-client`
+# It needs git, python3 (3.11 or later), rustup, for `worker` Node and npm, for `deny`, `semver` and `reference-client`
 # curl and shasum.
 # The other tools are installed at the versions below into GATE_TOOLS (an absolute path; default:
 # gate-tools in the target directory), never into ~/.cargo.
@@ -75,8 +75,10 @@ step_fmt() {
   cargo fmt --all -- --check
 }
 
-# The dependency policy, deny.toml: which crates, licences and sources the lock may hold.
+# The dependency policy: where the packages come from, then deny.toml: which crates, licences and sources
+# the lock may hold.
 step_deny() {
+  check_origins || return
   check_policy bans licenses sources
 }
 
@@ -217,6 +219,36 @@ build_worker() {
     echo 'gate: the build changed a tracked file' >&2
     return 1
   fi
+}
+
+# Every package comes from a registry or is a member of the workspace, over every feature and every target:
+# none from a folder outside it, and no manifest holds a [patch] or a [replace] table. (Which registry, and
+# that none comes from git, is deny.toml's `sources`.) It names all it refuses.
+check_origins() {
+  local graph=$CARGO_TARGET_DIR/metadata.json
+  cargo metadata --format-version 1 --locked --all-features >"$graph" || return
+  python3 -I - "$graph" <<'PY'
+import json, os, sys, tomllib
+graph = json.load(open(sys.argv[1]))
+members = set(graph['workspace_members'])
+manifests = {os.path.join(graph['workspace_root'], 'Cargo.toml')}
+refused = []
+for package in graph['packages']:
+    if package['id'] in members:
+        manifests.add(package['manifest_path'])
+    elif package['source'] is None:
+        refused.append(f"{package['name']} {package['version']} comes from {os.path.dirname(package['manifest_path'])}: "
+                       "a package comes from the registry or is a member of the workspace")
+for manifest in sorted(manifests):
+    with open(manifest, 'rb') as file:
+        tables = tomllib.load(file)
+    refused += [f'{manifest} holds a [{name}] table: no package is replaced' for name in ('patch', 'replace') if name in tables]
+for line in refused:
+    print('gate:', line, file=sys.stderr)
+if refused:
+    sys.exit(1)
+print(f"gate: {len(graph['packages'])} packages: {len(members)} of the workspace, the others from outside it")
+PY
 }
 
 # check_policy [--deny <finding>] <check> [<check>]: cargo-deny's checks of the lock by deny.toml, over every feature and every

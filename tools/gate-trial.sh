@@ -7,7 +7,7 @@
 # git it clears every GIT_* variable, whatever a hook or a shell has set, and turns off the caller's
 # own git settings and hooks.
 # Run it after a change of the lists or the rules in tools/gate.sh, or of the deciding steps in ci.yml.
-# It tries what is committed. It needs git, python3 and shasum, no package.
+# It tries what is committed. It needs git, python3 (3.11 or later) and shasum, no package.
 set -euo pipefail
 unset "${!GIT_@}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -194,6 +194,18 @@ case "${0##*/} $*" in
     fails package 101
     mkdir -p "$CARGO_TARGET_DIR/package"
     echo crate >"$CARGO_TARGET_DIR/package/crate-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml).crate" ;;
+  'cargo metadata --format-version 1 --locked --all-features')
+    fails metadata 101
+    # The crate here, one from the registry, and one in a folder: a member of the workspace, or no member.
+    member=',"kept"'
+    [ "$BROKEN" != path-crate ] || member=
+    echo '{"workspace_root":"'"$PWD"'","workspace_members":["here"'"$member"'],"packages":[
+      {"id":"here","name":"here","version":"0.1.0","source":null,"manifest_path":"'"$PWD"'/Cargo.toml"},
+      {"id":"registry","name":"other","version":"0.1.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/other/Cargo.toml"},
+      {"id":"kept","name":"kept","version":"0.1.0","source":null,"manifest_path":"'"$PWD"'/kept/Cargo.toml"}]}'
+    mkdir -p kept
+    [ "$BROKEN" != member-replace ] || printf '[replace]\n' >kept/Cargo.toml
+    [ -e kept/Cargo.toml ] || : >kept/Cargo.toml ;;
   'cargo-deny --version') echo "cargo-deny $CARGO_DENY" ;;
   'cargo-deny --locked --all-features --workspace --config deny.toml check bans licenses sources') fails deny 4 ;;
   'cargo-deny --locked --all-features --workspace --config deny.toml check --deny index-failure advisories') fails advisories 1 ;;
@@ -292,6 +304,9 @@ breaks() {
     fi
     case $1 in
       *' is there') file=${1#nothing, but }; mkdir -p .cargo; : >"${file% is there}" ;;
+      patch-table) printf '\n[patch.crates-io]\n' >>Cargo.toml ;;
+      patch-key) { echo 'patch.crates-io.kept.path = "kept"'; git show HEAD:Cargo.toml; } >Cargo.toml ;;
+      replace-table) printf '\n[replace]\n' >>Cargo.toml ;;
       archive) echo >"$W/tools/cargo-deny.tar.gz" ;;
       'nothing, but another tool is cached')
         printf '#!/bin/sh\n[ "$1" = --version ] || exit 70\necho cargo-deny %s\n' "$CARGO_DENY" >"$W/tools/bin/cargo-deny" ;;
@@ -317,6 +332,8 @@ says nothing semver 'gate: public items: 3 in the published version, 3 here'
 says no-api semver 'gate: public items: 0 in the published version, 0 here'
 says no-api semver 'gate: this crate exports nothing, so the comparison is empty'
 
+says nothing deny 'gate: 3 packages: 2 of the workspace, the others from outside it'
+
 # The advisories are a release's: called by name, and no step of a pull request.
 answer 'advisories among the steps' 0 "$(tools/gate.sh --list | grep -cx advisories || true)"
 
@@ -328,6 +345,12 @@ breaks advisories 1 advisories
 for file in deny.exceptions.toml .deny.exceptions.toml .cargo/deny.exceptions.toml; do
   breaks "nothing, but $file is there" 1 deny
 done
+breaks metadata 101 deny
+breaks path-crate 1 deny
+breaks patch-table 1 deny
+breaks patch-key 1 deny
+breaks replace-table 1 deny
+breaks member-replace 1 deny
 breaks archive 1 deny
 breaks 'nothing, but another tool is cached' 0 deny advisories
 breaks published 1 semver
