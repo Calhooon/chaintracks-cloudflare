@@ -1,0 +1,282 @@
+{
+ "ancestor": {
+  "bits": 545259519,
+  "hash": "578ad467ca9479201762f87874cc3c91dcd76b52cb0388bfbc617aaca6bfbd85",
+  "height": 100,
+  "merkleRoot": "0000000000000000a8d960cb0c58e2f597ccd1c57fd2397870159afd8e3e2e56",
+  "nonce": 0,
+  "previousHash": "0000000000000000fefecd7c48c78725010ce954a531acd3650528babaacfb73",
+  "time": 1757280100,
+  "version": 536870912
+ },
+ "control": {
+  "deactivatedHeaders": [
+   {
+    "bits": 545259519,
+    "hash": "1bcfb203aa391d9680a0a48530cc59aa016ca7421c480605fc88e113036f055b",
+    "height": 101,
+    "merkleRoot": "00000000000000000419948426d5797c378cdabd979f3b34a708a6f9e621e3d9",
+    "nonce": 0,
+    "previousHash": "578ad467ca9479201762f87874cc3c91dcd76b52cb0388bfbc617aaca6bfbd85",
+    "time": 1757280101,
+    "version": 536870912
+   }
+  ],
+  "depth": 1,
+  "newTip": {
+   "bits": 545259519,
+   "hash": "3422cb84faba77c01514deff35bb5106a6b1027e7b19a9048b5b14e1876b40bf",
+   "height": 102,
+   "merkleRoot": "0000000000000000baddb2278a30410c9cb24d661391dfe4d0de91080e2538b1",
+   "nonce": 2,
+   "previousHash": "11d40824c809fb901bd1d593fdcae111008d3441abccc2e1c26879a2e5fd1105",
+   "time": 1757280102,
+   "version": 536870912
+  },
+  "oldTip": {
+   "bits": 545259519,
+   "hash": "1bcfb203aa391d9680a0a48530cc59aa016ca7421c480605fc88e113036f055b",
+   "height": 101,
+   "merkleRoot": "00000000000000000419948426d5797c378cdabd979f3b34a708a6f9e621e3d9",
+   "nonce": 0,
+   "previousHash": "578ad467ca9479201762f87874cc3c91dcd76b52cb0388bfbc617aaca6bfbd85",
+   "time": 1757280101,
+   "version": 536870912
+  }
+ },
+ "envelope": {
+  "deactivatedHeaders": [
+   {
+    "bits": 545259519,
+    "hash": "1bcfb203aa391d9680a0a48530cc59aa016ca7421c480605fc88e113036f055b",
+    "height": 101,
+    "merkleRoot": "00000000000000000419948426d5797c378cdabd979f3b34a708a6f9e621e3d9",
+    "nonce": 0,
+    "previousHash": "578ad467ca9479201762f87874cc3c91dcd76b52cb0388bfbc617aaca6bfbd85",
+    "time": 1757280101,
+    "version": 536870912
+   }
+  ],
+  "depth": 1,
+  "forkHeight": 101,
+  "kind": "reorg",
+  "newTip": {
+   "bits": 545259519,
+   "hash": "3422cb84faba77c01514deff35bb5106a6b1027e7b19a9048b5b14e1876b40bf",
+   "height": 102,
+   "merkleRoot": "0000000000000000baddb2278a30410c9cb24d661391dfe4d0de91080e2538b1",
+   "nonce": 2,
+   "previousHash": "11d40824c809fb901bd1d593fdcae111008d3441abccc2e1c26879a2e5fd1105",
+   "time": 1757280102,
+   "version": 536870912
+  },
+  "v": 1
+ },
+ "headers": [
+  {
+   "bits": 545259519,
+   "hash": "578ad467ca9479201762f87874cc3c91dcd76b52cb0388bfbc617aaca6bfbd85",
+   "height": 100,
+   "merkleRoot": "0000000000000000a8d960cb0c58e2f597ccd1c57fd2397870159afd8e3e2e56",
+   "nonce": 0,
+   "previousHash": "0000000000000000fefecd7c48c78725010ce954a531acd3650528babaacfb73",
+   "time": 1757280100,
+   "version": 536870912
+  },
+  {
+   "bits": 545259519,
+   "hash": "1bcfb203aa391d9680a0a48530cc59aa016ca7421c480605fc88e113036f055b",
+   "height": 101,
+   "merkleRoot": "00000000000000000419948426d5797c378cdabd979f3b34a708a6f9e621e3d9",
+   "nonce": 0,
+   "previousHash": "578ad467ca9479201762f87874cc3c91dcd76b52cb0388bfbc617aaca6bfbd85",
+   "time": 1757280101,
+   "version": 536870912
+  },
+  {
+   "bits": 545259519,
+   "hash": "11d40824c809fb901bd1d593fdcae111008d3441abccc2e1c26879a2e5fd1105",
+   "height": 101,
+   "merkleRoot": "0000000000000000ed99394f49f49e75b96e4deb070e14301c2e57cfa4bc902d",
+   "nonce": 0,
+   "previousHash": "578ad467ca9479201762f87874cc3c91dcd76b52cb0388bfbc617aaca6bfbd85",
+   "time": 1757280101,
+   "version": 536870912
+  },
+  {
+   "bits": 545259519,
+   "hash": "3422cb84faba77c01514deff35bb5106a6b1027e7b19a9048b5b14e1876b40bf",
+   "height": 102,
+   "merkleRoot": "0000000000000000baddb2278a30410c9cb24d661391dfe4d0de91080e2538b1",
+   "nonce": 2,
+   "previousHash": "11d40824c809fb901bd1d593fdcae111008d3441abccc2e1c26879a2e5fd1105",
+   "time": 1757280102,
+   "version": 536870912
+  }
+ ],
+ "mainnet": {
+  "ancestor": {
+   "bits": 403870829,
+   "hash": "000000000000000008b75a6ff45b091db70e5414f438442f0407f82c689f6579",
+   "height": 886001,
+   "merkleRoot": "9818b385f433cc880e48c0ee28c63133a3e9242da750cf6270517e059a66e7cd",
+   "nonce": 2564285360,
+   "previousHash": "000000000000000006ad0d00957e60e47d6fd909e7862b9af6eeb190f7d6e67f",
+   "time": 1740755298,
+   "version": 1006632960
+  },
+  "control": {
+   "deactivatedHeaders": [
+    {
+     "bits": 403869199,
+     "hash": "00000000000000000c3989162cf4922d5bf29e498211d17a7e4eee4f392e9911",
+     "height": 886002,
+     "merkleRoot": "2c2e1d880a73d068f3b99fff9be03ac1bd0e907e93daf7f740c5a6bd32ccefa4",
+     "nonce": 359293178,
+     "previousHash": "000000000000000008b75a6ff45b091db70e5414f438442f0407f82c689f6579",
+     "time": 1740755710,
+     "version": 1040187392
+    }
+   ],
+   "depth": 1,
+   "newTip": {
+    "bits": 403830391,
+    "hash": "00000000000000000a4db470c24847aa94a8d561cc74bbae7147a2258ed8d750",
+    "height": 886003,
+    "merkleRoot": "83773803fb35ab112f5e08bdea1e19214001bdd08abb272f2d5c5c9f9af9126e",
+    "nonce": 582502997,
+    "previousHash": "00000000000000000c3989162cf4922d5bf29e498211d17a7e4eee4f392e9911",
+    "time": 1740755787,
+    "version": 771751936
+   },
+   "oldTip": {
+    "bits": 403869199,
+    "hash": "00000000000000000c3989162cf4922d5bf29e498211d17a7e4eee4f392e9911",
+    "height": 886002,
+    "merkleRoot": "2c2e1d880a73d068f3b99fff9be03ac1bd0e907e93daf7f740c5a6bd32ccefa4",
+    "nonce": 359293178,
+    "previousHash": "000000000000000008b75a6ff45b091db70e5414f438442f0407f82c689f6579",
+    "time": 1740755710,
+    "version": 1040187392
+   }
+  },
+  "envelope": {
+   "deactivatedHeaders": [
+    {
+     "bits": 403869199,
+     "hash": "00000000000000000c3989162cf4922d5bf29e498211d17a7e4eee4f392e9911",
+     "height": 886002,
+     "merkleRoot": "2c2e1d880a73d068f3b99fff9be03ac1bd0e907e93daf7f740c5a6bd32ccefa4",
+     "nonce": 359293178,
+     "previousHash": "000000000000000008b75a6ff45b091db70e5414f438442f0407f82c689f6579",
+     "time": 1740755710,
+     "version": 1040187392
+    }
+   ],
+   "depth": 1,
+   "forkHeight": 886002,
+   "kind": "reorg",
+   "newTip": {
+    "bits": 403830391,
+    "hash": "00000000000000000a4db470c24847aa94a8d561cc74bbae7147a2258ed8d750",
+    "height": 886003,
+    "merkleRoot": "83773803fb35ab112f5e08bdea1e19214001bdd08abb272f2d5c5c9f9af9126e",
+    "nonce": 582502997,
+    "previousHash": "00000000000000000c3989162cf4922d5bf29e498211d17a7e4eee4f392e9911",
+    "time": 1740755787,
+    "version": 771751936
+   },
+   "v": 1
+  },
+  "oldTip": {
+   "bits": 403869199,
+   "hash": "00000000000000000c3989162cf4922d5bf29e498211d17a7e4eee4f392e9911",
+   "height": 886002,
+   "merkleRoot": "2c2e1d880a73d068f3b99fff9be03ac1bd0e907e93daf7f740c5a6bd32ccefa4",
+   "nonce": 359293178,
+   "previousHash": "000000000000000008b75a6ff45b091db70e5414f438442f0407f82c689f6579",
+   "time": 1740755710,
+   "version": 1040187392
+  },
+  "view": {
+   "deactivatedHeaders": [
+    {
+     "bits": 403869199,
+     "hash": "00000000000000000c3989162cf4922d5bf29e498211d17a7e4eee4f392e9911",
+     "height": 886002,
+     "merkleRoot": "2c2e1d880a73d068f3b99fff9be03ac1bd0e907e93daf7f740c5a6bd32ccefa4",
+     "nonce": 359293178,
+     "previousHash": "000000000000000008b75a6ff45b091db70e5414f438442f0407f82c689f6579",
+     "time": 1740755710,
+     "version": 1040187392
+    }
+   ],
+   "depth": 1,
+   "newTip": {
+    "bits": 403830391,
+    "hash": "00000000000000000a4db470c24847aa94a8d561cc74bbae7147a2258ed8d750",
+    "height": 886003,
+    "merkleRoot": "83773803fb35ab112f5e08bdea1e19214001bdd08abb272f2d5c5c9f9af9126e",
+    "nonce": 582502997,
+    "previousHash": "00000000000000000c3989162cf4922d5bf29e498211d17a7e4eee4f392e9911",
+    "time": 1740755787,
+    "version": 771751936
+   },
+   "oldTip": {
+    "bits": 403869199,
+    "hash": "00000000000000000c3989162cf4922d5bf29e498211d17a7e4eee4f392e9911",
+    "height": 886002,
+    "merkleRoot": "2c2e1d880a73d068f3b99fff9be03ac1bd0e907e93daf7f740c5a6bd32ccefa4",
+    "nonce": 359293178,
+    "previousHash": "000000000000000008b75a6ff45b091db70e5414f438442f0407f82c689f6579",
+    "time": 1740755710,
+    "version": 1040187392
+   }
+  }
+ },
+ "oldTip": {
+  "bits": 545259519,
+  "hash": "1bcfb203aa391d9680a0a48530cc59aa016ca7421c480605fc88e113036f055b",
+  "height": 101,
+  "merkleRoot": "00000000000000000419948426d5797c378cdabd979f3b34a708a6f9e621e3d9",
+  "nonce": 0,
+  "previousHash": "578ad467ca9479201762f87874cc3c91dcd76b52cb0388bfbc617aaca6bfbd85",
+  "time": 1757280101,
+  "version": 536870912
+ },
+ "view": {
+  "deactivatedHeaders": [
+   {
+    "bits": 545259519,
+    "hash": "1bcfb203aa391d9680a0a48530cc59aa016ca7421c480605fc88e113036f055b",
+    "height": 101,
+    "merkleRoot": "00000000000000000419948426d5797c378cdabd979f3b34a708a6f9e621e3d9",
+    "nonce": 0,
+    "previousHash": "578ad467ca9479201762f87874cc3c91dcd76b52cb0388bfbc617aaca6bfbd85",
+    "time": 1757280101,
+    "version": 536870912
+   }
+  ],
+  "depth": 1,
+  "newTip": {
+   "bits": 545259519,
+   "hash": "3422cb84faba77c01514deff35bb5106a6b1027e7b19a9048b5b14e1876b40bf",
+   "height": 102,
+   "merkleRoot": "0000000000000000baddb2278a30410c9cb24d661391dfe4d0de91080e2538b1",
+   "nonce": 2,
+   "previousHash": "11d40824c809fb901bd1d593fdcae111008d3441abccc2e1c26879a2e5fd1105",
+   "time": 1757280102,
+   "version": 536870912
+  },
+  "oldTip": {
+   "bits": 545259519,
+   "hash": "1bcfb203aa391d9680a0a48530cc59aa016ca7421c480605fc88e113036f055b",
+   "height": 101,
+   "merkleRoot": "00000000000000000419948426d5797c378cdabd979f3b34a708a6f9e621e3d9",
+   "nonce": 0,
+   "previousHash": "578ad467ca9479201762f87874cc3c91dcd76b52cb0388bfbc617aaca6bfbd85",
+   "time": 1757280101,
+   "version": 536870912
+  }
+ }
+}

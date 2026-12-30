@@ -1,12 +1,14 @@
 // #32: run the actual parser and SSE reconnect loop at ts-stack@fb1b2da.
 // Bun transpiles modules read with git show. No npm install, network or wallet.
+// TS_STACK_REPO is a clone that holds the pinned commit; tools/gate.sh reference-client fetches one.
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { posix } from 'node:path'
 import assert from 'node:assert/strict'
 
 const pin = 'fb1b2dad56d207b21aa5f763f0c56113cacedd5d'
-const reference = process.env.TS_STACK_REPO ?? '/Users/johncalhoun/bsv/upstream/bsv-blockchain/ts-stack'
+const reference = process.env.TS_STACK_REPO
+if (!reference) throw new Error('TS_STACK_REPO names no clone of ts-stack')
 const prefix = 'packages/wallet/wallet-toolbox/src/services/chaintracker/chaintracks/'
 const clientPath = prefix + 'GoChaintracksServiceClient.ts'
 const blobs = new Map<string, string>()
@@ -47,7 +49,7 @@ const provider = { name: 'pinned-ts-stack', setup(build) {
 }}
 const compiled = await Bun.build({entrypoints: [import.meta.dir + '/pinned_client_entry.ts'], plugins: [provider], target: 'bun'})
 if (!compiled.success) throw new AggregateError(compiled.logs, 'pinned reference build failed')
-const bundle = import.meta.dir + `/../build/reference-client-${regtest ? 'regtest' : 'mainnet'}.mjs`
+const bundle = import.meta.dir + `/../target/reference-client-${regtest ? 'regtest' : 'mainnet'}.mjs`
 await Bun.write(bundle, compiled.outputs[0])
 const { GoChaintracksServiceClient } = await import(bundle)
 const input = JSON.parse(readFileSync(process.argv[2], 'utf8'))
