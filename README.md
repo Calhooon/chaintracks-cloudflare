@@ -230,7 +230,7 @@ tools/gate.sh clippy    # one step
 
 It needs git, python3 (3.11 or later) and rustup, with the Rust version named at the top of the
 script, its wasm32 target, rustfmt and Clippy; the `worker` step also needs Node
-and npm, `deny`, `semver` and `reference-client` curl and shasum. It installs the other
+(22.19 or later) and npm, `deny`, `semver` and `reference-client` curl and shasum. It installs the other
 tools itself, under the target directory. cargo-deny and Bun come as release archives:
 the archive is kept, held to the hash in the script and unpacked at every use.
 nextest, cargo-semver-checks and worker-build are built by `cargo install --locked` at

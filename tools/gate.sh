@@ -25,12 +25,12 @@ MEMBERS=("$CRATE")
 
 # The pinned versions: a change here moves the desk, the hosted jobs and their caches together.
 RUST=1.95.0
-NODE=22 # the hosted jobs' Node; at a desk, this or a later one
+NODE=22 # the hosted jobs' Node, its newest release; at a desk 22.19 (miniflare's least) or a later one
 NEXTEST=0.9.150
 CARGO_DENY=0.20.2 # its archives' hashes stand in install_cargo_deny
 SEMVER_CHECKS=0.52.0
 WORKER_BUILD=0.7.5 # goes with the worker crate in Cargo.lock
-MINIFLARE=4.20260426.0 # its lock, of every package beneath it, stands in tools/miniflare
+MINIFLARE=5.20261217.1 # its lock, of every package beneath it, stands in tools/miniflare
 BUN=1.5.0 # its archives' hashes stand in install_bun
 
 # The most a Worker may weigh, in bytes: 64 MiB of modules before compression, on the paid plan (this
