@@ -26,7 +26,7 @@ FAIL=0
 # The text of ci.yml's own two steps. Every job must hold the same text of each, the documents step
 # first after the checkout in all but scrub, and every later step of those must wait on its answer.
 # The file is read by its layout (jobs at two spaces, their steps at four); another layout stops here.
-python3 - "$W" <<'PY'
+python3 -I - "$W" <<'PY'
 import re, sys, textwrap
 text = open('.github/workflows/ci.yml').read().split('\njobs:\n')[1]
 jobs = re.split(r'^  ([\w-]+):\n', text, flags=re.M)[1:]
@@ -97,6 +97,11 @@ readme='echo line >>README.md'
 trial 'the README' 'nothing same' "$readme"
 trial 'a page of docs/' 'nothing same' 'mkdir -p docs; echo line >docs/page.md'
 trial 'a note of changelog.d/' 'nothing same' 'echo "- line" >changelog.d/1.md'
+trial 'a page of docs/ that is a dangling link' 'builds same' 'ln -s nowhere docs/page.md'
+trial 'a link retargeted' 'builds same' 'ln -sfn elsewhere docs/page.md' 'ln -s nowhere docs/page.md'
+trial 'a link taken away' 'builds same' 'rm docs/page.md' 'ln -s nowhere docs/page.md'
+trial 'a link made a page' 'builds same' 'rm docs/page.md; echo line >docs/page.md' 'ln -s nowhere docs/page.md'
+trial 'a page made a link' 'builds same' 'ln -sf nowhere docs/BETA.md'
 trial 'the README taken away' 'builds same' 'git rm -q README.md'
 trial 'the changelog' 'builds same' 'echo line >>CHANGELOG.md'
 trial 'the README, to another branch' 'builds same' "$readme" '' other
@@ -118,11 +123,49 @@ trial 'a .gitmodules' 'builds 1 .gitmodules' ': >.gitmodules'
 trial 'two .gitattributes' 'builds 2 .gitattributes, src/.gitattributes' ': >.gitattributes; : >src/.gitattributes'
 trial 'the settings of rustfmt, in two folders' 'builds 2 rustfmt.toml, src/.rustfmt.toml' ': >rustfmt.toml; : >src/.rustfmt.toml'
 trial 'the settings of Clippy, in two folders' 'builds 2 .clippy.toml, src/clippy.toml' ': >.clippy.toml; : >src/clippy.toml'
+trial 'the settings of Bun' 'builds 4 .env, .env.local, bunfig.toml, tests/tsconfig.json' 'for f in .env .env.local bunfig.toml tests/tsconfig.json; do : >$f; done'
+trial 'a toolchain file' 'builds 1 rust-toolchain.toml' ': >rust-toolchain.toml'
 trial 'a page named like a setting' 'nothing same' 'echo line >docs/rustfmt.toml.md'
 trial 'the README, a base without the script' 'builds unknown' "$readme" 'git rm -q tools/gate.sh'
 trial 'the README, a base whose script fails' 'builds unknown' "$readme" 'echo "exit 3" >tools/gate.sh'
 trial 'the README, on a push' 'builds unknown' "$readme" '' '' push
 trial 'the README, in a merge queue' 'builds unknown' "$readme" '' '' merge_group
+
+# folds <label> <wanted> <version> <date> <the notes>: the fold of a release, then its section read back.
+# wanted: folded, or what the refusal says; a refusal changes no file.
+folds() {
+  local got
+  git checkout -q -f --detach "$KIT" && git clean -fdq
+  eval "$5"
+  git add -A
+  git commit -qm notes --allow-empty
+  if tools/changelog.py fold "$3" "$4" >"$W/log" 2>&1; then
+    got='folded, not read back'
+    if tools/changelog.py section "$3" | grep -qx -- '- line'; then got=folded; fi
+  else
+    got=$(tail -n 1 "$W/log")
+    got=${got#changelog: }
+    [ -z "$(git status --porcelain)" ] || got='refused, with files changed'
+  fi
+  answer "$1" "$2" "$got"
+}
+
+note='echo "- line" >changelog.d/1.md'
+nothing='is empty, or holds a heading of the changelog'"'"'s own'
+no_note='is not a note: a note is a file whose name ends in .md'
+folds 'a note' folded 99.0.0 2026-01-02 "$note"
+folds 'a note, for a pre-release' folded 99.0.0-rc.1 2026-01-02 "$note"
+folds 'a date without its dashes' '20260102 is not a date in the form YYYY-MM-DD' 99.0.0 20260102 "$note"
+folds 'a date by its week' '2026-W01-5 is not a date in the form YYYY-MM-DD' 99.0.0 2026-W01-5 "$note"
+folds 'a day that no month has' '2026-02-30 is not a date in the form YYYY-MM-DD' 99.0.0 2026-02-30 "$note"
+folds 'a version of two numbers' '99.0 is not a version' 99.0 2026-01-02 "$note"
+folds 'a version with a v' 'v99.0.0 is not a version' v99.0.0 2026-01-02 "$note"
+folds 'a version that ends in a dot' '99.0.0-rc. is not a version' 99.0.0-rc. 2026-01-02 "$note"
+folds 'a note of blanks' "2.md $nothing" 99.0.0 2026-01-02 "$note; echo ' ' >changelog.d/2.md"
+folds 'a note of a comment alone' "2.md $nothing" 99.0.0 2026-01-02 "$note; echo '<!-- line -->' >changelog.d/2.md"
+folds 'a note of a heading alone' "2.md $nothing" 99.0.0 2026-01-02 "$note; echo '### Added' >changelog.d/2.md"
+folds 'a note of another extension' "changelog.d/2.txt $no_note" 99.0.0 2026-01-02 "$note; echo '- line' >changelog.d/2.txt"
+folds 'a note in a subfolder' "changelog.d/more $no_note" 99.0.0 2026-01-02 "$note; mkdir changelog.d/more; echo '- line' >changelog.d/more/2.md"
 
 # The steps, with stand-ins for every tool (of git's, only the calls on the reference's repository): each
 # fails in turn, and its failure must be the script's exit, under the script's own shell options and
@@ -138,6 +181,7 @@ case "${0##*/} $*" in
   'cargo test '*--doc*) fails doc-test 101 ;;
   'cargo pkgid '*)
     case $BROKEN in
+      comment-section) printf '\n## [0.0.1] - 2026-01-01\n\n<!-- line -->\n' >>CHANGELOG.md; echo 'file:///crate#0.0.1' ;;
       no-section) echo 'file:///crate#0.0.1' ;;
       empty-section) printf '\n## [0.0.1] - 2026-01-01\n\n' >>CHANGELOG.md; echo 'file:///crate#0.0.1' ;;
       *) echo "file:///folder#crate@$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)" ;;
@@ -148,19 +192,19 @@ case "${0##*/} $*" in
     fails package 101
     mkdir -p "$CARGO_TARGET_DIR/package"
     echo crate >"$CARGO_TARGET_DIR/package/crate-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml).crate" ;;
-  'cargo install '*) ;;
+  'cargo install '*) [ "$BROKEN" != tree-module ] || echo 'raise SystemExit(1)' | tee json.py >zipfile.py ;;
   'cargo-nextest nextest --version') echo "release: $NEXTEST" ;;
   'cargo-semver-checks semver-checks --version') echo "cargo-semver-checks $SEMVER_CHECKS" ;;
   'bun --version') echo "$BUN" ;;
-  'bun tests/reference_client.ts tests/reference_witness.json') fails reference 1 ;;
-  'bun tests/reference_client.ts tests/reference_witness.json --regtest') fails reference-regtest 1 ;;
+  'bun --config=/dev/null --no-env-file tests/reference_client.ts tests/reference_witness.json') fails reference 1 ;;
+  'bun --config=/dev/null --no-env-file tests/reference_client.ts tests/reference_witness.json --regtest') fails reference-regtest 1 ;;
   'worker-build --version') echo "$WORKER_BUILD" ;;
   'curl '*index.crates.io/*) echo '{"vers":"0.1.0","yanked":false,"cksum":"'"$CRATE_HASH"'"}' ;;
   'curl '*-0.1.0.crate) if [ "$BROKEN" = published ]; then echo >"$5"; else cp "$CRATE_FILE" "$5"; fi ;;
   'cargo rustdoc '*)
     fails rustdoc 101
     mkdir -p "$CARGO_TARGET_DIR/doc"
-    echo {} >"$CARGO_TARGET_DIR/doc/$LIBRARY.json" ;;
+    if [ "$BROKEN" = no-api ]; then sed 's/"public"/"crate"/' "$API"; else cat "$API"; fi >"$CARGO_TARGET_DIR/doc/$LIBRARY.json" ;;
   'cargo-semver-checks semver-checks --baseline-rustdoc '*) fails semver-checks 100 ;;
   'cargo-nextest nextest run '*)
     fails nextest 100
@@ -196,6 +240,25 @@ CRATE_FILE=$W/published.crate
 CRATE_HASH=$(shasum -a 256 "$CRATE_FILE" | cut -d' ' -f1)
 export CRATE_FILE CRATE_HASH
 
+# A library's API, for the stand-in of rustdoc: three items a caller can name (`open`, `open::one`, and
+# `two` by a re-export of all that a private module holds), one private and one hidden.
+API=$W/api.json
+python3 -I - >"$API" <<'PY'
+import json
+def item(id, visibility, inner, attrs=()):
+    return str(id), {'id': id, 'visibility': visibility, 'attrs': list(attrs), 'inner': inner}
+module = lambda *items: {'module': {'items': items}}
+print(json.dumps({'root': 0, 'index': dict([
+    item(0, 'public', module(1, 3, 5, 6, 7)),
+    item(1, 'public', module(2)), item(2, 'public', {'function': {}}),
+    item(3, 'crate', module(4)), item(4, 'public', {'function': {}}),
+    item(5, 'public', {'use': {'id': 3, 'is_glob': True}}),
+    item(6, 'crate', {'function': {}}),
+    item(7, 'public', {'function': {}}, [{'other': '#[doc(hidden)]'}]),
+])}, indent=0))
+PY
+export API
+
 # breaks <what fails> <wanted exit> <step> [<step>]
 breaks() {
   local options code
@@ -210,9 +273,22 @@ breaks() {
     BROKEN=$1 PATH=$W/bin:$PATH GITHUB_ACTIONS=true GATE_TOOLS=$W/tools CARGO_TARGET_DIR=$W/target \
       tools/gate.sh "${@:3}" >"$W/log" 2>&1 || code=$?
     answer "set $options, fails: $1" "exit $2" "exit $code"
-    git checkout -q -f --detach "$KIT"
+    git checkout -q -f --detach "$KIT" && git clean -fdq
   done
 }
+
+# says <case> <step> <line>: the step passes and its log holds the line.
+says() {
+  local line
+  BROKEN=$1 PATH=$W/bin:$PATH GITHUB_ACTIONS=true GATE_TOOLS=$W/tools CARGO_TARGET_DIR=$W/target \
+    tools/gate.sh "$2" >"$W/log" 2>&1 || echo 'the step failed' >"$W/log"
+  line=$(grep -xF -- "$3" "$W/log") || line='not said'
+  answer "$2 says, $1" "$3" "$line"
+}
+
+says nothing semver 'gate: public items: 3 in the published version, 3 here'
+says no-api semver 'gate: public items: 0 in the published version, 0 here'
+says no-api semver 'gate: this crate exports nothing, so the comparison is empty'
 
 breaks nextest 100 test
 breaks clippy 101 clippy
@@ -223,6 +299,7 @@ breaks semver-checks 100 semver
 breaks doc-test 101 test
 breaks no-section 1 package
 breaks empty-section 1 package
+breaks comment-section 1 package
 breaks publish 101 package
 breaks package 101 package
 breaks worker-build 1 wasm32
@@ -233,5 +310,6 @@ breaks node 1 worker
 breaks miniflare 1 worker
 breaks tracked-file 1 wasm32
 breaks too-big 1 wasm32
+breaks tree-module 0 semver worker
 breaks nothing 0 fmt clippy semver test package wasm32 reference-client worker
 exit "$FAIL"

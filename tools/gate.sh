@@ -36,8 +36,9 @@ STEPS=(scrub fmt clippy semver test package wasm32 reference-client worker)
 
 # The documents: a pull request to the default branch that changes nothing else builds nothing. An
 # allow list, so a file it does not name builds. No test and no build reads what one of these says;
-# the package holds some of them, so one taken away builds. (CHANGELOG.md is not one: `package` reads
-# it.) A change of this list, or of docs_only below, counts once it is on the default branch.
+# the package holds some of them, so one taken away builds, and so does a link. (CHANGELOG.md is not
+# one: `package` reads it.) A change of this list, or of docs_only below, counts once it is on the
+# default branch.
 DOCS='^(README|NORTH-STAR|RELEASING)\.md$|^(docs|changelog\.d)/[^/]+\.md$'
 
 # The gate's own files: a pull request that changes one names it in every job, for a person to read.
@@ -46,11 +47,14 @@ DOCS='^(README|NORTH-STAR|RELEASING)\.md$|^(docs|changelog\.d)/[^/]+\.md$'
 # tests/, migrations/ and wrangler.toml are not on it: they are always built whole. A folder is named
 # whole, also where a link or a submodule stands in its place; a file that its tool looks for in
 # every folder is named in every folder. (A quote opens and closes a name that git had to escape.)
+# The settings of Bun (bunfig.toml, .env and its kinds, tsconfig.json, jsconfig.json) and of rustup are
+# here too. cargo-semver-checks has its settings in a manifest, and reads none where it is given two files.
 # A change of this list counts once it is merged.
-GATE='^"?((tools|\.github|\.config|\.cargo)(/|"?$)|\.gitmodules"?$|(.*/)?(\.gitattributes|\.?(rustfmt|clippy)\.toml)"?$)'
+GATE='^"?((tools|\.github|\.config|\.cargo)(/|"?$)|(\.gitmodules|bunfig\.toml|\.env(\.[^/]*)?|rust-toolchain(\.toml)?)"?$|(.*/)?(\.gitattributes|\.?(rustfmt|clippy)\.toml|[jt]sconfig\.json)"?$)'
 
 # The steps. In one of several commands each command but the last ends in `|| return`, so that the
 # first failure is the step's own, whatever the shell's options and however the step is called.
+# python3 is called with -I, so that it takes no module from the tree.
 
 # The tree, and the lines added since the base: a pull request's, a merge group's or a push's base
 # (BASE_SHA), the previous release on a tag, origin/main at a desk; the whole history where that base
@@ -77,13 +81,17 @@ step_clippy() {
 
 # The crate's public API against the version last published on crates.io, which the log names: a change
 # that breaks a caller fails until the version in Cargo.toml says so. Each side's API is described with
-# its own lock, the published one's from its package.
+# its own lock, the published one's from its package. The log says how many public items each side holds.
 step_semver() {
-  local published=$CARGO_TARGET_DIR/published
+  local published=$CARGO_TARGET_DIR/published before now
   install_semver_checks || return
   fetch_published "$published" || return
   describe_api "$published/Cargo.toml" "$CARGO_TARGET_DIR/api-published.json" || return
   describe_api Cargo.toml "$CARGO_TARGET_DIR/api.json" || return
+  before=$(public_items "$CARGO_TARGET_DIR/api-published.json") || return
+  now=$(public_items "$CARGO_TARGET_DIR/api.json") || return
+  echo "gate: public items: $before in the published version, $now here"
+  [ "$before $now" != '0 0' ] || echo 'gate: this crate exports nothing, so the comparison is empty'
   "$TOOLS/bin/cargo-semver-checks" semver-checks \
     --baseline-rustdoc "$CARGO_TARGET_DIR/api-published.json" --current-rustdoc "$CARGO_TARGET_DIR/api.json"
 }
@@ -120,13 +128,16 @@ WITNESS=tests/reference_witness.json
 
 # The reference's own event-feed client, at the commit that tests/reference_client.ts pins, reads the
 # events this service writes: the witness file, which `worker` holds to what the program writes now.
-# Once with mainnet headers, once with regtest's.
+# Once with mainnet headers, once with regtest's. Bun is given an empty configuration in place of the
+# repository's bunfig.toml, and reads no .env file.
 step_reference-client() {
+  local bun
   install_bun || return
   install_reference || return
   export TS_STACK_REPO=$TOOLS/ts-stack
-  "$TOOLS/bin/bun" tests/reference_client.ts "$WITNESS" || return
-  "$TOOLS/bin/bun" tests/reference_client.ts "$WITNESS" --regtest
+  bun=("$TOOLS/bin/bun" --config=/dev/null --no-env-file)
+  "${bun[@]}" tests/reference_client.ts "$WITNESS" || return
+  "${bun[@]}" tests/reference_client.ts "$WITNESS" --regtest
 }
 
 # This repository's own: the compiled Worker under miniflare, with the recorded chain events.
@@ -140,7 +151,7 @@ step_worker() {
     -E 'test(=chain_event_tests::scenario_announced_nobody_hears_has_a_versioned_reorg)' || return
   test -s "$witness" || return
   # What the reference's client reads of them, in the form the repository keeps.
-  python3 - "$witness" >"$witness.kept" <<'PY' || return
+  python3 -I - "$witness" >"$witness.kept" <<'PY' || return
 import json, sys
 def kept(o):
     o.pop('chainWork', None)
@@ -199,7 +210,7 @@ build_worker() {
 fetch_published() {
   local index version hash
   index=$(curl -fsSL --retry 3 "https://index.crates.io/${CRATE:0:2}/${CRATE:2:2}/$CRATE") || return
-  index=$(python3 -c '
+  index=$(python3 -I -c '
 import json, sys
 rows = [r for r in map(json.loads, sys.stdin) if not r["yanked"] and "-" not in r["vers"]]
 last = max(rows, key=lambda r: [int(n) for n in r["vers"].split("+")[0].split(".")])
@@ -219,6 +230,33 @@ describe_api() {
   RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --lib --manifest-path "$1" -- -Z unstable-options \
     --output-format json --document-private-items --document-hidden-items --cap-lints allow || return
   mv "$CARGO_TARGET_DIR/doc/$LIBRARY.json" "$2"
+}
+
+# public_items <file>: how many items a caller can name in the API that the file describes: modules,
+# types, functions, traits, constants and macros, each once, those hidden from the documentation aside.
+public_items() {
+  python3 -I - "$1" <<'PY'
+import json, sys
+api = json.load(open(sys.argv[1]))
+index, found, opened, modules = api['index'], set(), set(), [api['root']]
+while modules:
+    module = modules.pop()
+    if module in opened:
+        continue
+    opened.add(module)
+    for item in index[str(module)]['inner']['module']['items']:
+        item = index[str(item)]
+        if item['visibility'] != 'public' or 'doc(hidden)' in json.dumps(item['attrs']):
+            continue
+        use = item['inner'].get('use')
+        if use and str(use['id']) in index: # a re-export of the crate's own; another crate's counts as itself
+            item = index[str(use['id'])]
+        if 'module' in item['inner']:
+            modules.append(item['id'])
+        if not (use and use['is_glob'] and 'module' in item['inner']):
+            found.add(item['id'])
+print(len(found))
+PY
 }
 
 # The built Worker's modules, all that a deploy uploads, against WORKER_BOUND.
@@ -266,7 +304,7 @@ install_bun() {
     mkdir -p "$TOOLS/bin" || return
     curl -fsSL --retry 3 -o "$zip" "https://github.com/oven-sh/bun/releases/download/bun-v$BUN/$name.zip" || return
     shasum -a 256 -c - <<<"$hash  $zip" || return
-    python3 -m zipfile -e "$zip" "$TOOLS" || return
+    python3 -I -m zipfile -e "$zip" "$TOOLS" || return
     mv "$TOOLS/$name/bun" "$TOOLS/bin/bun" || return
     chmod +x "$TOOLS/bin/bun" || return
     rm -r "$zip" "${TOOLS:?}/$name" || return
@@ -321,32 +359,35 @@ plan() {
 }
 
 # The files a pull request changes, from its merge commit: a rename as both its names, a submodule
-# as its folder; with a --diff-filter, those of its kinds. It fails on anything else.
+# as its folder; in the form asked for (--name-only, --raw). It fails on anything else.
 changed_files() {
   [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || return 1
   git rev-parse --quiet --verify 'HEAD^2' >/dev/null || return 1
-  git diff --name-only --no-renames --ignore-submodules=none "$@" 'HEAD^1' HEAD
+  git diff "$1" --no-renames --ignore-submodules=none 'HEAD^1' HEAD
 }
 
 # True only for the merge commit of a pull request to the default branch (DEFAULT_BRANCH, which the
-# workflow takes from the event) whose every changed file is a document, none of them taken away or
-# made another kind of file. Whatever is missing or cannot be read counts as a change that builds.
+# workflow takes from the event) whose every changed file is a document, and a regular file before
+# (where it was there) and after: none is taken away, and none is or was a link. Whatever is missing or
+# cannot be read counts as a change that builds.
 docs_only() {
-  local changed gone other=0
+  local changed kinds other=0
   [ -n "${DEFAULT_BRANCH:-}" ] || return 1
   [ "${GITHUB_BASE_REF:-}" = "$DEFAULT_BRANCH" ] || return 1
-  changed=$(changed_files) || return 1
+  changed=$(changed_files --name-only) || return 1
+  kinds=$(changed_files --raw) || return 1
   [ -n "$changed" ] || return 1
-  gone=$(changed_files --diff-filter=DT) || return 1
-  [ -z "$gone" ] || return 1
   grep -qvE "$DOCS" <<<"$changed" || other=$?
-  [ "$other" -eq 1 ] # 1: no line outside the list; 0: there is one; 2: grep failed
+  [ "$other" -eq 1 ] || return 1 # 1: no line outside the list; 0: there is one; 2: grep failed
+  other=0
+  grep -qvE '^:(000000|100[0-7]{3}) 100[0-7]{3} ' <<<"$kinds" || other=$?
+  [ "$other" -eq 1 ]
 }
 
 # Prints false, or true and the changed files of GATE; fails, printing neither, where it cannot tell.
 gate_changed() {
   local changed files found=0
-  changed=$(changed_files) || return 1
+  changed=$(changed_files --name-only) || return 1
   files=$(grep -E "$GATE" <<<"$changed") || found=$?
   case $found in
     0) printf 'true\n%s\n' "$files" ;;

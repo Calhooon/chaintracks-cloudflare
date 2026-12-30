@@ -766,7 +766,7 @@ if findings:
     sys.exit(1)
 print(f'keys and tokens: {scope} clean')
 PY
-if H=$(python3 -c "$KEYSCAN" "$MODE" "$KEY_DOOR" "$AWS_EXAMPLE" "$NOTPEM" "$RELEASE_TAGS" 2>&1); then echo "$H"; else hit "a key or a token" "$H"; fi
+if H=$(python3 -I -c "$KEYSCAN" "$MODE" "$KEY_DOOR" "$AWS_EXAMPLE" "$NOTPEM" "$RELEASE_TAGS" 2>&1); then echo "$H"; else hit "a key or a token" "$H"; fi
 
 if [ "$FAIL" = 0 ]; then echo "scrub: clean"; exit 0; fi
 echo "scrub: FAILED"; exit 2
