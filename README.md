@@ -235,7 +235,7 @@ and npm. It installs the other tools itself, under the target directory.
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
 each, on pull requests, on main and on a release tag. A pull request to main that
 changes only documents (this page, the changelog, the north star, the pages of
-`docs/`) builds nothing, and every check still reports; every other pull request
+`docs/` and `changelog.d/`) builds nothing, and every check still reports; every other pull request
 builds whole. Main's own copy of the script decides which files are documents, so
 a change of that list holds once it is merged. `scrub`, which looks for
 identifiers, keys and tokens, runs on all of them.
@@ -263,6 +263,14 @@ header fixtures. Host tests alone do not establish the compiled Worker's
 behavior.
 
 ## Releases
+
+A pull request puts its notes in a file of its own under
+[changelog.d](changelog.d/README.md), not in the changelog. A release folds them
+into one section, headed by the version and the date, and removes the files:
+
+```sh
+tools/changelog.py fold 1.2.3
+```
 
 The tag (`v0.4.3` and on) is the release of record. From this release on, the
 crate `bsv-chaintracks-cloudflare` on crates.io carries the same version as the

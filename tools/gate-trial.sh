@@ -96,6 +96,7 @@ answer() {
 readme='echo line >>README.md'
 trial 'the README' 'nothing same' "$readme"
 trial 'a page of docs/' 'nothing same' 'mkdir -p docs; echo line >docs/page.md'
+trial 'a note of changelog.d/' 'nothing same' 'echo "- line" >changelog.d/1.md'
 trial 'the README, to another branch' 'builds same' "$readme" '' other
 trial 'the README and a source file' 'builds same' "$readme; echo // >>src/lib.rs"
 trial 'a source file moved into docs/' 'builds same' 'mkdir -p docs; git mv src/lib.rs docs/lib.md'
