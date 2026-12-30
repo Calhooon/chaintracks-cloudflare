@@ -80,13 +80,17 @@ step_clippy() {
 
 # The crate's public API against the version last published on crates.io, which the log names: a change
 # that breaks a caller fails until the version in Cargo.toml says so. Each side's API is described with
-# its own lock, the published one's from its package.
+# its own lock, the published one's from its package. The log says how many public items each side holds.
 step_semver() {
-  local published=$CARGO_TARGET_DIR/published
+  local published=$CARGO_TARGET_DIR/published before now
   install_semver_checks || return
   fetch_published "$published" || return
   describe_api "$published/Cargo.toml" "$CARGO_TARGET_DIR/api-published.json" || return
   describe_api Cargo.toml "$CARGO_TARGET_DIR/api.json" || return
+  before=$(public_items "$CARGO_TARGET_DIR/api-published.json") || return
+  now=$(public_items "$CARGO_TARGET_DIR/api.json") || return
+  echo "gate: public items: $before in the published version, $now here"
+  [ "$before $now" != '0 0' ] || echo 'gate: this crate exports nothing, so the comparison is empty'
   "$TOOLS/bin/cargo-semver-checks" semver-checks \
     --baseline-rustdoc "$CARGO_TARGET_DIR/api-published.json" --current-rustdoc "$CARGO_TARGET_DIR/api.json"
 }
@@ -225,6 +229,33 @@ describe_api() {
   RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --lib --manifest-path "$1" -- -Z unstable-options \
     --output-format json --document-private-items --document-hidden-items --cap-lints allow || return
   mv "$CARGO_TARGET_DIR/doc/$LIBRARY.json" "$2"
+}
+
+# public_items <file>: how many items a caller can name in the API that the file describes: modules,
+# types, functions, traits, constants and macros, each once, those hidden from the documentation aside.
+public_items() {
+  python3 -I - "$1" <<'PY'
+import json, sys
+api = json.load(open(sys.argv[1]))
+index, found, opened, modules = api['index'], set(), set(), [api['root']]
+while modules:
+    module = modules.pop()
+    if module in opened:
+        continue
+    opened.add(module)
+    for item in index[str(module)]['inner']['module']['items']:
+        item = index[str(item)]
+        if item['visibility'] != 'public' or 'doc(hidden)' in json.dumps(item['attrs']):
+            continue
+        use = item['inner'].get('use')
+        if use and str(use['id']) in index: # a re-export of the crate's own; another crate's counts as itself
+            item = index[str(use['id'])]
+        if 'module' in item['inner']:
+            modules.append(item['id'])
+        if not (use and use['is_glob'] and 'module' in item['inner']):
+            found.add(item['id'])
+print(len(found))
+PY
 }
 
 # The built Worker's modules, all that a deploy uploads, against WORKER_BOUND.

@@ -162,7 +162,7 @@ case "${0##*/} $*" in
   'cargo rustdoc '*)
     fails rustdoc 101
     mkdir -p "$CARGO_TARGET_DIR/doc"
-    echo {} >"$CARGO_TARGET_DIR/doc/$LIBRARY.json" ;;
+    if [ "$BROKEN" = no-api ]; then sed 's/"public"/"crate"/' "$API"; else cat "$API"; fi >"$CARGO_TARGET_DIR/doc/$LIBRARY.json" ;;
   'cargo-semver-checks semver-checks --baseline-rustdoc '*) fails semver-checks 100 ;;
   'cargo-nextest nextest run '*)
     fails nextest 100
@@ -198,6 +198,25 @@ CRATE_FILE=$W/published.crate
 CRATE_HASH=$(shasum -a 256 "$CRATE_FILE" | cut -d' ' -f1)
 export CRATE_FILE CRATE_HASH
 
+# A library's API, for the stand-in of rustdoc: three items a caller can name (`open`, `open::one`, and
+# `two` by a re-export of all that a private module holds), one private and one hidden.
+API=$W/api.json
+python3 -I - >"$API" <<'PY'
+import json
+def item(id, visibility, inner, attrs=()):
+    return str(id), {'id': id, 'visibility': visibility, 'attrs': list(attrs), 'inner': inner}
+module = lambda *items: {'module': {'items': items}}
+print(json.dumps({'root': 0, 'index': dict([
+    item(0, 'public', module(1, 3, 5, 6, 7)),
+    item(1, 'public', module(2)), item(2, 'public', {'function': {}}),
+    item(3, 'crate', module(4)), item(4, 'public', {'function': {}}),
+    item(5, 'public', {'use': {'id': 3, 'is_glob': True}}),
+    item(6, 'crate', {'function': {}}),
+    item(7, 'public', {'function': {}}, [{'other': '#[doc(hidden)]'}]),
+])}, indent=0))
+PY
+export API
+
 # breaks <what fails> <wanted exit> <step> [<step>]
 breaks() {
   local options code
@@ -215,6 +234,19 @@ breaks() {
     git checkout -q -f --detach "$KIT" && git clean -fdq
   done
 }
+
+# says <case> <step> <line>: the step passes and its log holds the line.
+says() {
+  local line
+  BROKEN=$1 PATH=$W/bin:$PATH GITHUB_ACTIONS=true GATE_TOOLS=$W/tools CARGO_TARGET_DIR=$W/target \
+    tools/gate.sh "$2" >"$W/log" 2>&1 || echo 'the step failed' >"$W/log"
+  line=$(grep -xF -- "$3" "$W/log") || line='not said'
+  answer "$2 says, $1" "$3" "$line"
+}
+
+says nothing semver 'gate: public items: 3 in the published version, 3 here'
+says no-api semver 'gate: public items: 0 in the published version, 0 here'
+says no-api semver 'gate: this crate exports nothing, so the comparison is empty'
 
 breaks nextest 100 test
 breaks clippy 101 clippy
