@@ -25,7 +25,7 @@ BUN=1.5.0 # its archives' hashes stand in install_bun
 # The most a Worker may weigh, in bytes: 64 MiB of modules before compression, on the paid plan (this
 # Worker's) and the free one alike. The platform sets no bound on the compressed size.
 # https://developers.cloudflare.com/workers/platform/limits/#worker-size (read 2026-12-30)
-WORKER_BOUND=67108864
+WORKER_BOUND=1000000
 
 STEPS=(scrub fmt clippy semver test package wasm32 reference-client worker)
 
