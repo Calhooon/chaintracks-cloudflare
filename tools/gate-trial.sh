@@ -7,7 +7,7 @@
 # git it clears every GIT_* variable, whatever a hook or a shell has set, and turns off the caller's
 # own git settings and hooks.
 # Run it after a change of the lists or the rules in tools/gate.sh, or of the deciding steps in ci.yml.
-# It tries what is committed. It needs git and python3, no package.
+# It tries what is committed. It needs git, python3 and shasum, no package.
 set -euo pipefail
 unset "${!GIT_@}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -96,6 +96,9 @@ answer() {
 readme='echo line >>README.md'
 trial 'the README' 'nothing same' "$readme"
 trial 'a page of docs/' 'nothing same' 'mkdir -p docs; echo line >docs/page.md'
+trial 'a note of changelog.d/' 'nothing same' 'echo "- line" >changelog.d/1.md'
+trial 'the README taken away' 'builds same' 'git rm -q README.md'
+trial 'the changelog' 'builds same' 'echo line >>CHANGELOG.md'
 trial 'the README, to another branch' 'builds same' "$readme" '' other
 trial 'the README and a source file' 'builds same' "$readme; echo // >>src/lib.rs"
 trial 'a source file moved into docs/' 'builds same' 'mkdir -p docs; git mv src/lib.rs docs/lib.md'
@@ -119,9 +122,11 @@ trial 'a page named like a setting' 'nothing same' 'echo line >docs/rustfmt.toml
 trial 'the README, a base without the script' 'builds unknown' "$readme" 'git rm -q tools/gate.sh'
 trial 'the README, a base whose script fails' 'builds unknown' "$readme" 'echo "exit 3" >tools/gate.sh'
 trial 'the README, on a push' 'builds unknown' "$readme" '' '' push
+trial 'the README, in a merge queue' 'builds unknown' "$readme" '' '' merge_group
 
-# The steps, with stand-ins for every tool: each fails in turn, and its failure must be the script's
-# exit, under the script's own shell options and without `-e`.
+# The steps, with stand-ins for every tool (of git's, only the calls on the reference's repository): each
+# fails in turn, and its failure must be the script's exit, under the script's own shell options and
+# without `-e`.
 git checkout -q -f --detach "$KIT" && git clean -fdq
 mkdir -p "$W/bin" "$W/tools/bin"
 cat >"$W/stand-in" <<'SH'
@@ -131,21 +136,65 @@ case "${0##*/} $*" in
   'cargo fmt '*) fails fmt 1 ;;
   'cargo clippy '*) fails clippy 101 ;;
   'cargo test '*--doc*) fails doc-test 101 ;;
+  'cargo pkgid '*)
+    case $BROKEN in
+      no-section) echo 'file:///crate#0.0.1' ;;
+      empty-section) printf '\n## [0.0.1] - 2026-01-01\n\n' >>CHANGELOG.md; echo 'file:///crate#0.0.1' ;;
+      *) echo "file:///folder#crate@$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)" ;;
+    esac ;;
+  'cargo publish --dry-run '*)
+    fails publish 101 ;;
+  'cargo package '*)
+    fails package 101
+    mkdir -p "$CARGO_TARGET_DIR/package"
+    echo crate >"$CARGO_TARGET_DIR/package/crate-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml).crate" ;;
   'cargo install '*) ;;
-  *' --version') if [[ $0 = *nextest ]]; then echo "release: $NEXTEST"; else echo "$WORKER_BUILD"; fi ;;
-  'cargo-nextest nextest run '*) fails nextest 100; [ -z "${LANE32_WITNESS_FILE:-}" ] || echo {} >"$LANE32_WITNESS_FILE" ;;
-  'worker-build '*) fails worker-build 1; [ "$BROKEN" != tracked-file ] || echo >>Cargo.lock ;;
+  'cargo-nextest nextest --version') echo "release: $NEXTEST" ;;
+  'cargo-semver-checks semver-checks --version') echo "cargo-semver-checks $SEMVER_CHECKS" ;;
+  'bun --version') echo "$BUN" ;;
+  'bun tests/reference_client.ts tests/reference_witness.json') fails reference 1 ;;
+  'bun tests/reference_client.ts tests/reference_witness.json --regtest') fails reference-regtest 1 ;;
+  'worker-build --version') echo "$WORKER_BUILD" ;;
+  'curl '*index.crates.io/*) echo '{"vers":"0.1.0","yanked":false,"cksum":"'"$CRATE_HASH"'"}' ;;
+  'curl '*-0.1.0.crate) if [ "$BROKEN" = published ]; then echo >"$5"; else cp "$CRATE_FILE" "$5"; fi ;;
+  'cargo rustdoc '*)
+    fails rustdoc 101
+    mkdir -p "$CARGO_TARGET_DIR/doc"
+    echo {} >"$CARGO_TARGET_DIR/doc/$LIBRARY.json" ;;
+  'cargo-semver-checks semver-checks --baseline-rustdoc '*) fails semver-checks 100 ;;
+  'cargo-nextest nextest run '*)
+    fails nextest 100
+    [ -z "${LANE32_WITNESS_FILE:-}" ] || cat tests/reference_witness.json >"$LANE32_WITNESS_FILE"
+    [ "$BROKEN" != witness ] || echo {} >"$LANE32_WITNESS_FILE" ;;
+  'worker-build '*)
+    fails worker-build 1
+    [ "$BROKEN" != tracked-file ] || echo >>Cargo.lock
+    mkdir -p build
+    echo worker >build/index.js
+    [ "$BROKEN" != too-big ] || head -c "$WORKER_BOUND" /dev/zero >>build/index.js ;;
   'npm install '*) ;;
+  'git -C '*/ts-stack' '*) ;;
+  'git '*) exec "$REAL_GIT" "$@" ;;
   'node -p '*) if [ "$BROKEN" = miniflare ]; then echo 0; else echo "$MINIFLARE"; fi ;;
   'node tests/'*) fails node 1 ;;
   *) echo "no stand-in for: ${0##*/} $*" >&2; exit 70 ;;
 esac
 SH
 chmod +x "$W/stand-in"
-for tool in cargo node npm; do cp "$W/stand-in" "$W/bin/$tool"; done
-for tool in cargo-nextest worker-build; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
-eval "$(grep -E '^(NEXTEST|WORKER_BUILD|MINIFLARE)=' tools/gate.sh)"
-export NEXTEST WORKER_BUILD MINIFLARE
+REAL_GIT=$(command -v git)
+export REAL_GIT
+for tool in cargo node npm curl git; do cp "$W/stand-in" "$W/bin/$tool"; done
+for tool in cargo-nextest cargo-semver-checks worker-build bun; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
+eval "$(grep -E '^(LIBRARY|NEXTEST|SEMVER_CHECKS|WORKER_BUILD|MINIFLARE|BUN|WORKER_BOUND)=' tools/gate.sh)"
+export LIBRARY NEXTEST SEMVER_CHECKS WORKER_BUILD MINIFLARE BUN WORKER_BOUND
+
+# A published package, for the stand-in of curl.
+mkdir -p "$W/crate-0.1.0"
+echo '[package]' >"$W/crate-0.1.0/Cargo.toml"
+tar -czf "$W/published.crate" -C "$W" crate-0.1.0
+CRATE_FILE=$W/published.crate
+CRATE_HASH=$(shasum -a 256 "$CRATE_FILE" | cut -d' ' -f1)
+export CRATE_FILE CRATE_HASH
 
 # breaks <what fails> <wanted exit> <step> [<step>]
 breaks() {
@@ -168,10 +217,21 @@ breaks() {
 breaks nextest 100 test
 breaks clippy 101 clippy
 breaks fmt 1 fmt
+breaks published 1 semver
+breaks rustdoc 101 semver
+breaks semver-checks 100 semver
 breaks doc-test 101 test
+breaks no-section 1 package
+breaks empty-section 1 package
+breaks publish 101 package
+breaks package 101 package
 breaks worker-build 1 wasm32
+breaks reference 1 reference-client
+breaks reference-regtest 1 reference-client
+breaks witness 1 worker
 breaks node 1 worker
 breaks miniflare 1 worker
 breaks tracked-file 1 wasm32
-breaks nothing 0 fmt clippy test wasm32 worker
+breaks too-big 1 wasm32
+breaks nothing 0 fmt clippy semver test package wasm32 reference-client worker
 exit "$FAIL"

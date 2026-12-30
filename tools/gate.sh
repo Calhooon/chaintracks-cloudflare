@@ -8,24 +8,37 @@
 #                                  asks the copy its pull request is to merge into, not its own
 #   tools/gate.sh --gate-changed   true where a pull request changes the gate itself, then the files
 #                                  it changes there, one a line; else false; asked of the same copy
-# It needs git, python3, rustup, and for `worker` Node and npm. The other tools are installed at the
-# versions below into GATE_TOOLS (an absolute path; default: gate-tools in the target directory),
-# never into ~/.cargo.
+# It needs git, python3, rustup, for `worker` Node and npm, for `semver` and `reference-client` curl
+# and shasum.
+# The other tools are installed at the versions below into GATE_TOOLS (an absolute path; default:
+# gate-tools in the target directory), never into ~/.cargo.
 set -euo pipefail
+
+# The crate's name on crates.io, and its library's.
+CRATE=bsv-chaintracks-cloudflare
+LIBRARY=rust_chaintracks
 
 # The pinned versions: a change here moves the desk, the hosted jobs and their caches together.
 RUST=1.95.0
 NODE=22 # the hosted jobs' Node; at a desk, this or a later one
 NEXTEST=0.9.150
+SEMVER_CHECKS=0.52.0
 WORKER_BUILD=0.7.5 # goes with the worker crate in Cargo.lock
 MINIFLARE=4.20260426.0
+BUN=1.5.0 # its archives' hashes stand in install_bun
 
-STEPS=(scrub fmt clippy test wasm32 worker)
+# The most a Worker may weigh, in bytes: 64 MiB of modules before compression, on the paid plan (this
+# Worker's) and the free one alike. The platform sets no bound on the compressed size.
+# https://developers.cloudflare.com/workers/platform/limits/#worker-size (read 2026-12-30)
+WORKER_BOUND=67108864
+
+STEPS=(scrub fmt clippy semver test package wasm32 reference-client worker)
 
 # The documents: a pull request to the default branch that changes nothing else builds nothing. An
-# allow list, so a file it does not name builds. No test and no build reads one of these. A change
-# of this list, or of docs_only below, counts once it is on the default branch.
-DOCS='^(README|CHANGELOG|NORTH-STAR)\.md$|^docs/[^/]+\.md$'
+# allow list, so a file it does not name builds. No test and no build reads what one of these says;
+# the package holds some of them, so one taken away builds. (CHANGELOG.md is not one: `package` reads
+# it.) A change of this list, or of docs_only below, counts once it is on the default branch.
+DOCS='^(README|NORTH-STAR|RELEASING)\.md$|^(docs|changelog\.d)/[^/]+\.md$'
 
 # The gate's own files: a pull request that changes one names it in every job, for a person to read.
 # The rule that makes the list: every file whose change can alter what the steps run or how they
@@ -39,8 +52,9 @@ GATE='^"?((tools|\.github|\.config|\.cargo)(/|"?$)|\.gitmodules"?$|(.*/)?(\.gita
 # The steps. In one of several commands each command but the last ends in `|| return`, so that the
 # first failure is the step's own, whatever the shell's options and however the step is called.
 
-# The tree, and the lines added since the base: a pull request's or a push's base (BASE_SHA), the
-# previous release on a tag, origin/main at a desk; the whole history where that base is not here.
+# The tree, and the lines added since the base: a pull request's, a merge group's or a push's base
+# (BASE_SHA), the previous release on a tag, origin/main at a desk; the whole history where that base
+# is not here.
 step_scrub() {
   local base=${BASE_SHA-origin/main}
   if [ "${REF_TYPE:-}" = tag ]; then
@@ -61,14 +75,58 @@ step_clippy() {
   cargo clippy --locked --all-features --target wasm32-unknown-unknown --lib -- -D warnings
 }
 
+# The crate's public API against the version last published on crates.io, which the log names: a change
+# that breaks a caller fails until the version in Cargo.toml says so. Each side's API is described with
+# its own lock, the published one's from its package.
+step_semver() {
+  local published=$CARGO_TARGET_DIR/published
+  install_semver_checks || return
+  fetch_published "$published" || return
+  describe_api "$published/Cargo.toml" "$CARGO_TARGET_DIR/api-published.json" || return
+  describe_api Cargo.toml "$CARGO_TARGET_DIR/api.json" || return
+  "$TOOLS/bin/cargo-semver-checks" semver-checks \
+    --baseline-rustdoc "$CARGO_TARGET_DIR/api-published.json" --current-rustdoc "$CARGO_TARGET_DIR/api.json"
+}
+
 step_test() {
   install_nextest || return
   run_nextest || return
   cargo test --locked --doc
 }
 
+# What a release would publish, read before its tag: the version's section of CHANGELOG.md, which must
+# say something, the publish dry run and the size of the package it makes. At a desk a person may have
+# edits in hand; a hosted job's tree is the commit.
+step_package() {
+  local version crate dirty=--allow-dirty
+  [ "${GITHUB_ACTIONS:-}" != true ] || dirty=
+  version=$(cargo pkgid --locked) || return
+  version=${version##*[#@]}
+  tools/changelog.py section "$version" || return
+  cargo publish --dry-run --locked $dirty || return
+  # The dry run keeps no package; this writes the same one, which it has just verified.
+  cargo package --locked --no-verify $dirty || return
+  crate=$(echo "$CARGO_TARGET_DIR"/package/*-"$version".crate)
+  echo "gate: ${crate##*/} is $(($(wc -c <"$crate"))) bytes" || return
+  test -s "$crate"
+}
+
 step_wasm32() {
-  build_worker
+  build_worker || return
+  check_worker_size
+}
+
+WITNESS=tests/reference_witness.json
+
+# The reference's own event-feed client, at the commit that tests/reference_client.ts pins, reads the
+# events this service writes: the witness file, which `worker` holds to what the program writes now.
+# Once with mainnet headers, once with regtest's.
+step_reference-client() {
+  install_bun || return
+  install_reference || return
+  export TS_STACK_REPO=$TOOLS/ts-stack
+  "$TOOLS/bin/bun" tests/reference_client.ts "$WITNESS" || return
+  "$TOOLS/bin/bun" tests/reference_client.ts "$WITNESS" --regtest
 }
 
 # This repository's own: the compiled Worker under miniflare, with the recorded chain events.
@@ -81,6 +139,18 @@ step_worker() {
   LANE32_WITNESS_FILE=$witness run_nextest --lib \
     -E 'test(=chain_event_tests::scenario_announced_nobody_hears_has_a_versioned_reorg)' || return
   test -s "$witness" || return
+  # What the reference's client reads of them, in the form the repository keeps.
+  python3 - "$witness" >"$witness.kept" <<'PY' || return
+import json, sys
+def kept(o):
+    o.pop('chainWork', None)
+    return o
+print(json.dumps(json.load(open(sys.argv[1]), object_hook=kept), indent=1, sort_keys=True))
+PY
+  if ! diff "$WITNESS" "$witness.kept"; then
+    echo "gate: the program writes other events than $WITNESS holds; if that is meant, copy $witness.kept there" >&2
+    return 1
+  fi
   export MINIFLARE_MODULE=$TOOLS/node/node_modules/miniflare/dist/src/index.js
   # worker_events.mjs runs both chain-event feeds itself; the others run under each.
   node tests/worker_events.mjs "$witness" || return
@@ -124,11 +194,54 @@ build_worker() {
   fi
 }
 
+# fetch_published <folder>: the source of the highest version of the crate on crates.io, withdrawn ones
+# and pre-releases aside, held to the hash the registry's index gives.
+fetch_published() {
+  local index version hash
+  index=$(curl -fsSL --retry 3 "https://index.crates.io/${CRATE:0:2}/${CRATE:2:2}/$CRATE") || return
+  index=$(python3 -c '
+import json, sys
+rows = [r for r in map(json.loads, sys.stdin) if not r["yanked"] and "-" not in r["vers"]]
+last = max(rows, key=lambda r: [int(n) for n in r["vers"].split("+")[0].split(".")])
+print(last["vers"], last["cksum"])' <<<"$index") || return
+  read -r version hash <<<"$index" || return
+  curl -fsSL --retry 3 -o "$1.crate" "https://static.crates.io/crates/$CRATE/$CRATE-$version.crate" || return
+  shasum -a 256 -c - <<<"$hash  $1.crate" || return
+  rm -rf "$1" || return
+  mkdir "$1" || return
+  tar -xzf "$1.crate" -C "$1" --strip-components 1 || return
+  echo "gate: the version last published is $CRATE $version"
+}
+
+# describe_api <manifest> <file>: rustdoc's JSON of the library, with the flags cargo-semver-checks gives.
+# The format is unstable, which RUSTC_BOOTSTRAP lets the pinned compiler write.
+describe_api() {
+  RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --lib --manifest-path "$1" -- -Z unstable-options \
+    --output-format json --document-private-items --document-hidden-items --cap-lints allow || return
+  mv "$CARGO_TARGET_DIR/doc/$LIBRARY.json" "$2"
+}
+
+# The built Worker's modules, all that a deploy uploads, against WORKER_BOUND.
+check_worker_size() {
+  local size gzip
+  size=$(worker_modules | wc -c) || return
+  gzip=$(worker_modules | gzip -c | wc -c) || return
+  echo "gate: the Worker is $((size)) bytes, of the platform's bound of $WORKER_BOUND; compressed, $((gzip))"
+  [ "$size" -gt 0 ] && [ "$size" -le "$WORKER_BOUND" ]
+}
+worker_modules() {
+  find build -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.wasm' \) -exec cat {} +
+}
+
 # Each tool is installed where its version is missing, then asked its version before it is used.
 # cargo install does nothing where its record already names the version asked for.
 install_nextest() {
   cargo install --locked --root "$TOOLS" "cargo-nextest@$NEXTEST" || return
   check_version cargo-nextest "$NEXTEST" "$TOOLS/bin/cargo-nextest" nextest --version
+}
+install_semver_checks() {
+  cargo install --locked --root "$TOOLS" "cargo-semver-checks@$SEMVER_CHECKS" || return
+  check_version cargo-semver-checks "$SEMVER_CHECKS" "$TOOLS/bin/cargo-semver-checks" semver-checks --version
 }
 install_worker_build() {
   cargo install --locked --root "$TOOLS" "worker-build@$WORKER_BUILD" || return
@@ -140,18 +253,50 @@ install_miniflare() {
   fi
   check_version miniflare "$MINIFLARE" miniflare_version
 }
+# From Bun's own releases, each archive held to its hash.
+install_bun() {
+  local name hash zip=$TOOLS/bun.zip
+  if [ "$("$TOOLS/bin/bun" --version 2>/dev/null)" != "$BUN" ]; then
+    case $(uname -s)-$(uname -m) in
+      Linux-x86_64) name=bun-linux-x64 hash=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e ;;
+      Linux-aarch64) name=bun-linux-aarch64 hash=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159 ;;
+      Darwin-arm64) name=bun-darwin-aarch64 hash=f194c2c97c18cf3b1e55b5be86bcc6f31d8fb614e196da266986df44027e6e67 ;;
+      *) echo "gate: no hash of Bun for $(uname -s)-$(uname -m)" >&2; return 1 ;;
+    esac
+    mkdir -p "$TOOLS/bin" || return
+    curl -fsSL --retry 3 -o "$zip" "https://github.com/oven-sh/bun/releases/download/bun-v$BUN/$name.zip" || return
+    shasum -a 256 -c - <<<"$hash  $zip" || return
+    python3 -m zipfile -e "$zip" "$TOOLS" || return
+    mv "$TOOLS/$name/bun" "$TOOLS/bin/bun" || return
+    chmod +x "$TOOLS/bin/bun" || return
+    rm -r "$zip" "${TOOLS:?}/$name" || return
+  fi
+  check_version bun "$BUN" "$TOOLS/bin/bun" --version
+}
+# The reference's repository, at the one commit its client is pinned at.
+install_reference() {
+  local pin repo=$TOOLS/ts-stack
+  pin=$(reference_pin) || return
+  git -C "$repo" cat-file -e "$pin^{commit}" 2>/dev/null && return
+  git init -q "$repo" || return
+  git -C "$repo" fetch -q --depth 1 https://github.com/bsv-blockchain/ts-stack "$pin"
+}
+reference_pin() {
+  sed -n "s/^const pin = '\([0-9a-f]\{40\}\)'$/\1/p" tests/reference_client.ts | grep .
+}
 miniflare_version() {
   node -p 'require(process.argv[1]).version' "$TOOLS/node/node_modules/miniflare/package.json"
 }
 
 # check_version <tool> <pinned version> <command that prints the tool's own>: the answer is that
-# version alone, or holds it on a line `release: <version>`, as nextest's does.
+# version alone, or last on its first line, or on a line `release: <version>`, as nextest's is.
 check_version() {
   local tool=$1 pin=$2 have
   shift 2
   have=$("$@") || have=
   have=${have##*release: }
   have=${have%%$'\n'*}
+  have=${have##* }
   if [ "$have" != "$pin" ]; then
     echo "gate: $tool in $TOOLS says it is '$have', not $pin; remove it there, or its cache entry" >&2
     return 1
@@ -164,8 +309,10 @@ check_version() {
 plan() {
   local tools=
   case $1 in
+    semver) tools=-semver-checks-$SEMVER_CHECKS ;;
     test) tools=-nextest-$NEXTEST ;;
     wasm32) tools=-worker-build-$WORKER_BUILD ;;
+    reference-client) tools=-bun-$BUN-ts-stack-$(reference_pin) || return ;;
     worker) tools=-nextest-$NEXTEST-worker-build-$WORKER_BUILD-miniflare-$MINIFLARE ;;
   esac
   echo "rust=$RUST"
@@ -174,22 +321,24 @@ plan() {
 }
 
 # The files a pull request changes, from its merge commit: a rename as both its names, a submodule
-# as its folder. It fails on anything else.
+# as its folder; with a --diff-filter, those of its kinds. It fails on anything else.
 changed_files() {
   [ "${GITHUB_EVENT_NAME:-}" = pull_request ] || return 1
   git rev-parse --quiet --verify 'HEAD^2' >/dev/null || return 1
-  git diff --name-only --no-renames --ignore-submodules=none 'HEAD^1' HEAD
+  git diff --name-only --no-renames --ignore-submodules=none "$@" 'HEAD^1' HEAD
 }
 
 # True only for the merge commit of a pull request to the default branch (DEFAULT_BRANCH, which the
-# workflow takes from the event) whose every changed file is a document. Whatever is missing
-# or cannot be read counts as a change that builds.
+# workflow takes from the event) whose every changed file is a document, none of them taken away or
+# made another kind of file. Whatever is missing or cannot be read counts as a change that builds.
 docs_only() {
-  local changed other=0
+  local changed gone other=0
   [ -n "${DEFAULT_BRANCH:-}" ] || return 1
   [ "${GITHUB_BASE_REF:-}" = "$DEFAULT_BRANCH" ] || return 1
   changed=$(changed_files) || return 1
   [ -n "$changed" ] || return 1
+  gone=$(changed_files --diff-filter=DT) || return 1
+  [ -z "$gone" ] || return 1
   grep -qvE "$DOCS" <<<"$changed" || other=$?
   [ "$other" -eq 1 ] # 1: no line outside the list; 0: there is one; 2: grep failed
 }

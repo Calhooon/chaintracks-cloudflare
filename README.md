@@ -230,15 +230,17 @@ tools/gate.sh clippy    # one step
 
 It needs git, python3 and rustup, with the Rust version named at the top of the
 script, its wasm32 target, rustfmt and Clippy; the `worker` step also needs Node
-and npm. It installs the other tools itself, under the target directory.
+and npm, `semver` and `reference-client` curl and shasum. It installs the other
+tools itself, under the target directory.
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
-each, on pull requests, on main and on a release tag. A pull request to main that
-changes only documents (this page, the changelog, the north star, the pages of
-`docs/`) builds nothing, and every check still reports; every other pull request
-builds whole. Main's own copy of the script decides which files are documents, so
-a change of that list holds once it is merged. `scrub`, which looks for
-identifiers, keys and tokens, runs on all of them.
+each, on pull requests, on a merge queue's groups, on main and on a release tag. A
+pull request to main that changes only documents (this page,
+[RELEASING.md](RELEASING.md), the north star, the pages of `docs/` and
+`changelog.d/`), and takes none away, builds nothing, and every check still
+reports; everything else builds whole. Main's own copy of the script decides which
+files are documents, so a change of that list holds once it is merged. `scrub`,
+which looks for identifiers, keys and tokens, runs on all of them.
 
 A default filter leaves no test out, and a failing test is not retried: the gate
 gives nextest an empty configuration in place of `.config/nextest.toml`. A pull
@@ -253,7 +255,7 @@ changed, push to it again before it is merged.
 
 [tools/gate-trial.sh](tools/gate-trial.sh) shows, without a build, what a hosted
 job decides for each kind of change and that a failed command fails its step. It
-needs git and python3, no package, and works only in a folder it makes.
+needs git, python3 and shasum, no package, and works only in a folder it makes.
 
 The `worker` step writes the chain-event witness, then runs every script of
 [tests](tests) against the compiled Worker. The scripts cover bootstrap, link
@@ -262,15 +264,39 @@ event test requires the generated witness; the bootstrap test downloads bulk
 header fixtures. Host tests alone do not establish the compiled Worker's
 behavior.
 
+The `semver` step compares the crate's public API with the version last published
+on crates.io, each side built with its own lock: a change that would break a
+caller fails until the version in `Cargo.toml` says so. The `package`
+step reads what a release would publish: the version's section of the changelog,
+which must say something, the publish dry run, and the package's size. The
+`wasm32` step prints the built Worker's size and fails past the platform's bound.
+
+The `reference-client` step runs the reference service's own event-feed client, at
+the commit [tests/reference_client.ts](tests/reference_client.ts) pins, over the
+events of [tests/reference_witness.json](tests/reference_witness.json), with
+mainnet and with regtest headers. The `worker` step holds that file to what the
+program writes: a change of the events copies the new file there.
+
 ## Releases
+
+[RELEASING.md](RELEASING.md) lists the steps.
+
+A pull request puts its notes in a file of its own under
+[changelog.d](changelog.d/README.md), not in the changelog. A release folds them
+into one section, headed by the version and the date, and removes the files:
+
+```sh
+tools/changelog.py fold 1.2.3
+```
 
 The tag (`v0.4.3` and on) is the release of record. From this release on, the
 crate `bsv-chaintracks-cloudflare` on crates.io carries the same version as the
 tag: [.github/workflows/release.yml](.github/workflows/release.yml) checks the
-tag against `Cargo.toml` and its ancestry on `main`, runs the CI gate, then
-publishes through crates.io trusted publishing. The Worker in production is
-deployed from the tag by the stack's infra, not by this workflow. There are no
-earlier crates.io entries under this name or the old `rust-chaintracks`.
+tag against `Cargo.toml`, the version's section of the changelog and the tag's
+ancestry on `main`, runs the CI gate, then publishes through crates.io trusted
+publishing. The Worker in production is deployed from the tag by the stack's
+infra, not by this workflow. There are no earlier crates.io entries under this
+name or the old `rust-chaintracks`.
 
 ## Records and license
 

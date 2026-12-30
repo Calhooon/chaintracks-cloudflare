@@ -1,4 +1,5 @@
-# The gate of a pull request, of main and of a release tag (release.yml calls this file).
+# The gate of a pull request, of a merge queue's group, of main and of a release tag (release.yml calls
+# this file).
 # Each job sets its tools up and runs the step of its own name in tools/gate.sh, where every command
 # and every pinned version stands. A pull request to the default branch that changes only documents
 # still starts every job, so every check reports; the `docs` step then skips all that follows it.
@@ -7,6 +8,7 @@
 name: ci
 'on':
   pull_request: null
+  merge_group: null
   workflow_call: null
   push:
     branches:
@@ -130,6 +132,59 @@ jobs:
         workspaces: . -> target
     - run: tools/gate.sh clippy
       if: steps.docs.outputs.only != 'true'
+  semver:
+    name: semver
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        fetch-depth: 2 # the merge commit and its parents, for the docs step
+    - *docs
+    - *gate
+    - id: plan
+      if: steps.docs.outputs.only != 'true'
+      run: tools/gate.sh --plan semver >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
+      if: steps.docs.outputs.only != 'true'
+      with:
+        toolchain: ${{ steps.plan.outputs.rust }}
+        components: rustfmt, clippy
+        targets: wasm32-unknown-unknown
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: steps.docs.outputs.only != 'true'
+      with:
+        workspaces: . -> target
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.docs.outputs.only != 'true'
+      with:
+        path: ${{ env.GATE_TOOLS }}
+        key: ${{ steps.plan.outputs.tools }}
+    - run: tools/gate.sh semver
+      if: steps.docs.outputs.only != 'true'
+  package:
+    name: package
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        fetch-depth: 2 # the merge commit and its parents, for the docs step
+    - *docs
+    - *gate
+    - id: plan
+      if: steps.docs.outputs.only != 'true'
+      run: tools/gate.sh --plan package >> "$GITHUB_OUTPUT"
+    - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
+      if: steps.docs.outputs.only != 'true'
+      with:
+        toolchain: ${{ steps.plan.outputs.rust }}
+        components: rustfmt, clippy
+        targets: wasm32-unknown-unknown
+    - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      if: steps.docs.outputs.only != 'true'
+      with:
+        workspaces: . -> target
+    - run: tools/gate.sh package
+      if: steps.docs.outputs.only != 'true'
   wasm32:
     name: wasm32
     runs-on: ubuntu-latest
@@ -158,6 +213,25 @@ jobs:
         path: ${{ env.GATE_TOOLS }}
         key: ${{ steps.plan.outputs.tools }}
     - run: tools/gate.sh wasm32
+      if: steps.docs.outputs.only != 'true'
+  reference-client:
+    name: reference-client
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        fetch-depth: 2 # the merge commit and its parents, for the docs step
+    - *docs
+    - *gate
+    - id: plan
+      if: steps.docs.outputs.only != 'true'
+      run: tools/gate.sh --plan reference-client >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.docs.outputs.only != 'true'
+      with:
+        path: ${{ env.GATE_TOOLS }}
+        key: ${{ steps.plan.outputs.tools }}
+    - run: tools/gate.sh reference-client
       if: steps.docs.outputs.only != 'true'
   worker:
     name: worker
@@ -202,6 +276,6 @@ jobs:
     - *gate
     - name: Scrub the tree and every commit's added lines since the base (since the previous release tag on a tag)
       env:
-        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         REF_TYPE: ${{ github.ref_type }}
       run: tools/gate.sh scrub
