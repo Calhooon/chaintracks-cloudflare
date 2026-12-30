@@ -300,30 +300,29 @@ worker_modules() {
   find build -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.wasm' \) -exec cat {} +
 }
 
-# Each tool is installed where its version is missing, then asked its version before it is used.
+# Each tool is installed where its version is missing (cargo-deny: where its archive is), then asked its
+# version before it is used.
 # cargo install does nothing where its record already names the version asked for.
 install_nextest() {
   cargo install --locked --root "$TOOLS" "cargo-nextest@$NEXTEST" || return
   check_version cargo-nextest "$NEXTEST" "$TOOLS/bin/cargo-nextest" nextest --version
 }
-# From cargo-deny's own releases, each archive held to its hash.
+# From cargo-deny's own releases. The archive is what is kept: it is held to its hash and unpacked anew at
+# every use, so the tool that runs is the one the hash names.
 install_cargo_deny() {
   local name hash archive=$TOOLS/cargo-deny.tar.gz
-  if [ "$("$TOOLS/bin/cargo-deny" --version 2>/dev/null)" != "cargo-deny $CARGO_DENY" ]; then
-    case $(uname -s)-$(uname -m) in
-      Linux-x86_64) name=x86_64-unknown-linux-musl hash=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f ;;
-      Linux-aarch64) name=aarch64-unknown-linux-musl hash=995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d ;;
-      Darwin-arm64) name=aarch64-apple-darwin hash=fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3 ;;
-      *) echo "gate: no hash of cargo-deny for $(uname -s)-$(uname -m)" >&2; return 1 ;;
-    esac
-    name=cargo-deny-$CARGO_DENY-$name
-    mkdir -p "$TOOLS/bin" || return
-    curl -fsSL --retry 3 -o "$archive" \
-      "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY/$name.tar.gz" || return
-    shasum -a 256 -c - <<<"$hash  $archive" || return
-    tar -xzf "$archive" -C "$TOOLS/bin" --strip-components 1 "$name/cargo-deny" || return
-    rm "$archive" || return
-  fi
+  case $(uname -s)-$(uname -m) in
+    Linux-x86_64) name=x86_64-unknown-linux-musl hash=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f ;;
+    Linux-aarch64) name=aarch64-unknown-linux-musl hash=995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d ;;
+    Darwin-arm64) name=aarch64-apple-darwin hash=fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3 ;;
+    *) echo "gate: no hash of cargo-deny for $(uname -s)-$(uname -m)" >&2; return 1 ;;
+  esac
+  name=cargo-deny-$CARGO_DENY-$name
+  mkdir -p "$TOOLS/bin" || return
+  shasum -a 256 -c - <<<"$hash  $archive" >/dev/null 2>&1 || curl -fsSL --retry 3 -o "$archive" \
+    "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY/$name.tar.gz" || return
+  shasum -a 256 -c - <<<"$hash  $archive" || return
+  tar -xzf "$archive" -C "$TOOLS/bin" --strip-components 1 "$name/cargo-deny" || return
   check_version cargo-deny "$CARGO_DENY" "$TOOLS/bin/cargo-deny" --version
 }
 install_semver_checks() {

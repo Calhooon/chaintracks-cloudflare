@@ -205,6 +205,7 @@ case "${0##*/} $*" in
   'bun --config=/dev/null --no-env-file tests/reference_client.ts tests/reference_witness.json --regtest') fails reference-regtest 1 ;;
   'worker-build --version') echo "$WORKER_BUILD" ;;
   'curl '*index.crates.io/*) echo '{"vers":"0.1.0","yanked":false,"cksum":"'"$CRATE_HASH"'"}' ;;
+  'curl '*/cargo-deny-*.tar.gz) if [ "$BROKEN" = archive ]; then echo >"$5"; else cp "$DENY_FILE" "$5"; fi ;;
   'curl '*-0.1.0.crate) if [ "$BROKEN" = published ]; then echo >"$5"; else cp "$CRATE_FILE" "$5"; fi ;;
   'cargo rustdoc '*)
     fails rustdoc 101
@@ -233,9 +234,24 @@ chmod +x "$W/stand-in"
 REAL_GIT=$(command -v git)
 export REAL_GIT
 for tool in cargo node npm curl git; do cp "$W/stand-in" "$W/bin/$tool"; done
-for tool in cargo-deny cargo-nextest cargo-semver-checks worker-build bun; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
+for tool in cargo-nextest cargo-semver-checks worker-build bun; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
 eval "$(grep -E '^(LIBRARY|NEXTEST|CARGO_DENY|SEMVER_CHECKS|WORKER_BUILD|MINIFLARE|BUN|WORKER_BOUND)=' tools/gate.sh)"
 export LIBRARY NEXTEST CARGO_DENY SEMVER_CHECKS WORKER_BUILD MINIFLARE BUN WORKER_BOUND
+
+# cargo-deny comes from an archive held to its hash: the stand-in's own archive, for the stand-in of curl, and
+# its hash in the script that is tried.
+for name in $(sed -n '/^install_cargo_deny()/,/^}/s/.* name=\([^ ]*\) hash=.*/\1/p' tools/gate.sh); do
+  mkdir -p "$W/deny/cargo-deny-$CARGO_DENY-$name"
+  cp "$W/stand-in" "$W/deny/cargo-deny-$CARGO_DENY-$name/cargo-deny"
+done
+DENY_FILE=$W/deny.tar.gz
+export DENY_FILE
+(cd "$W/deny" && tar -czf "$DENY_FILE" cargo-deny-*)
+sed "/^install_cargo_deny()/,/^}/s/hash=[0-9a-f]\{64\}/hash=$(shasum -a 256 "$DENY_FILE" | cut -d' ' -f1)/" \
+  tools/gate.sh >"$W/edited"
+cat "$W/edited" >tools/gate.sh
+git commit -qam 'the hash of the stand-in'
+KIT=$(git rev-parse HEAD)
 
 # A published package, for the stand-in of curl.
 mkdir -p "$W/crate-0.1.0"
@@ -274,7 +290,12 @@ breaks() {
       cat "$W/edited" >tools/gate.sh
       git commit -qam options
     fi
-    case $1 in *' is there') file=${1#nothing, but }; mkdir -p .cargo; : >"${file% is there}" ;; esac
+    case $1 in
+      *' is there') file=${1#nothing, but }; mkdir -p .cargo; : >"${file% is there}" ;;
+      archive) echo >"$W/tools/cargo-deny.tar.gz" ;;
+      'nothing, but another tool is cached')
+        printf '#!/bin/sh\n[ "$1" = --version ] || exit 70\necho cargo-deny %s\n' "$CARGO_DENY" >"$W/tools/bin/cargo-deny" ;;
+    esac
     code=0
     BROKEN=$1 PATH=$W/bin:$PATH GITHUB_ACTIONS=true GATE_TOOLS=$W/tools CARGO_TARGET_DIR=$W/target \
       tools/gate.sh "${@:3}" >"$W/log" 2>&1 || code=$?
@@ -307,6 +328,8 @@ breaks advisories 1 advisories
 for file in deny.exceptions.toml .deny.exceptions.toml .cargo/deny.exceptions.toml; do
   breaks "nothing, but $file is there" 1 deny
 done
+breaks archive 1 deny
+breaks 'nothing, but another tool is cached' 0 deny advisories
 breaks published 1 semver
 breaks rustdoc 101 semver
 breaks semver-checks 100 semver
