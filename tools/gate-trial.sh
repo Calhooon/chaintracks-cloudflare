@@ -131,6 +131,42 @@ trial 'the README, a base whose script fails' 'builds unknown' "$readme" 'echo "
 trial 'the README, on a push' 'builds unknown' "$readme" '' '' push
 trial 'the README, in a merge queue' 'builds unknown' "$readme" '' '' merge_group
 
+# folds <label> <wanted> <version> <date> <the notes>: the fold of a release, then its section read back.
+# wanted: folded, or what the refusal says; a refusal changes no file.
+folds() {
+  local got
+  git checkout -q -f --detach "$KIT" && git clean -fdq
+  eval "$5"
+  git add -A
+  git commit -qm notes --allow-empty
+  if tools/changelog.py fold "$3" "$4" >"$W/log" 2>&1; then
+    got='folded, not read back'
+    if tools/changelog.py section "$3" | grep -qx -- '- line'; then got=folded; fi
+  else
+    got=$(tail -n 1 "$W/log")
+    got=${got#changelog: }
+    [ -z "$(git status --porcelain)" ] || got='refused, with files changed'
+  fi
+  answer "$1" "$2" "$got"
+}
+
+note='echo "- line" >changelog.d/1.md'
+nothing='is empty, or holds a heading of the changelog'"'"'s own'
+no_note='is not a note: a note is a file whose name ends in .md'
+folds 'a note' folded 99.0.0 2026-01-02 "$note"
+folds 'a note, for a pre-release' folded 99.0.0-rc.1 2026-01-02 "$note"
+folds 'a date without its dashes' '20260102 is not a date in the form YYYY-MM-DD' 99.0.0 20260102 "$note"
+folds 'a date by its week' '2026-W01-5 is not a date in the form YYYY-MM-DD' 99.0.0 2026-W01-5 "$note"
+folds 'a day that no month has' '2026-02-30 is not a date in the form YYYY-MM-DD' 99.0.0 2026-02-30 "$note"
+folds 'a version of two numbers' '99.0 is not a version' 99.0 2026-01-02 "$note"
+folds 'a version with a v' 'v99.0.0 is not a version' v99.0.0 2026-01-02 "$note"
+folds 'a version that ends in a dot' '99.0.0-rc. is not a version' 99.0.0-rc. 2026-01-02 "$note"
+folds 'a note of blanks' "2.md $nothing" 99.0.0 2026-01-02 "$note; echo ' ' >changelog.d/2.md"
+folds 'a note of a comment alone' "2.md $nothing" 99.0.0 2026-01-02 "$note; echo '<!-- line -->' >changelog.d/2.md"
+folds 'a note of a heading alone' "2.md $nothing" 99.0.0 2026-01-02 "$note; echo '### Added' >changelog.d/2.md"
+folds 'a note of another extension' "changelog.d/2.txt $no_note" 99.0.0 2026-01-02 "$note; echo '- line' >changelog.d/2.txt"
+folds 'a note in a subfolder' "changelog.d/more $no_note" 99.0.0 2026-01-02 "$note; mkdir changelog.d/more; echo '- line' >changelog.d/more/2.md"
+
 # The steps, with stand-ins for every tool (of git's, only the calls on the reference's repository): each
 # fails in turn, and its failure must be the script's exit, under the script's own shell options and
 # without `-e`.
@@ -145,6 +181,7 @@ case "${0##*/} $*" in
   'cargo test '*--doc*) fails doc-test 101 ;;
   'cargo pkgid '*)
     case $BROKEN in
+      comment-section) printf '\n## [0.0.1] - 2026-01-01\n\n<!-- line -->\n' >>CHANGELOG.md; echo 'file:///crate#0.0.1' ;;
       no-section) echo 'file:///crate#0.0.1' ;;
       empty-section) printf '\n## [0.0.1] - 2026-01-01\n\n' >>CHANGELOG.md; echo 'file:///crate#0.0.1' ;;
       *) echo "file:///folder#crate@$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)" ;;
@@ -262,6 +299,7 @@ breaks semver-checks 100 semver
 breaks doc-test 101 test
 breaks no-section 1 package
 breaks empty-section 1 package
+breaks comment-section 1 package
 breaks publish 101 package
 breaks package 101 package
 breaks worker-build 1 wasm32

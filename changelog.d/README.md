@@ -13,3 +13,6 @@ A pull request that changes what the service or the crate does adds one file her
 
 A release folds the notes, in the order of their names, into one section of `CHANGELOG.md` headed by
 the version and the date, and removes their files: `tools/changelog.py fold <version>`.
+
+The fold refuses, by name, a note that holds only comments, headings or blanks, and anything here but
+this page that is not a file whose name ends in `.md`; then it changes no file.
