@@ -55,7 +55,6 @@ allow = [
     "BSD-2-Clause", # Two-clause permissive dependencies.
     "BSD-3-Clause", # Three-clause permissive dependencies.
     "ISC", # Short permissive dependencies.
-    "Unicode-3.0", # Current Unicode data dependencies.
     "Unicode-DFS-2016", # Earlier Unicode data dependencies.
     "Zlib", # Compression dependencies.
 ]
