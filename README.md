@@ -244,6 +244,8 @@ Every test runs once: the gate ignores a default filter and retries nothing,
 whatever a nextest configuration says. A pull request that changes the gate
 itself (the script, `.github/`, `.config/nextest.toml` or `.gitmodules`) carries
 a warning in every check that says to read those files line by line.
+[tools/gate-trial.sh](tools/gate-trial.sh) shows, without a build, what a hosted
+job decides for each kind of change.
 
 The `worker` step writes the chain-event witness, then runs every script of
 [tests](tests) against the compiled Worker. The scripts cover bootstrap, link
