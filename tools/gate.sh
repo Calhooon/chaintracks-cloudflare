@@ -332,15 +332,16 @@ worker_modules() {
   find build -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.wasm' \) -exec cat {} +
 }
 
-# Each tool is installed where its version is missing (cargo-deny: where its archive is), then asked its
-# version before it is used.
-# cargo install does nothing where its record already names the version asked for.
+# Each tool is asked its version before it is used. One that comes as a release archive (cargo-deny, Bun):
+# the archive is what is kept, held to its hash and unpacked anew at every use, so the tool that runs is
+# the one the hash names. The others are installed where their version is missing: cargo builds each from
+# the registry by the lock in its own package, and does nothing where its record already names the version
+# asked for; npm installs miniflare.
 install_nextest() {
   cargo install --locked --root "$TOOLS" "cargo-nextest@$NEXTEST" || return
   check_version cargo-nextest "$NEXTEST" "$TOOLS/bin/cargo-nextest" nextest --version
 }
-# From cargo-deny's own releases. The archive is what is kept: it is held to its hash and unpacked anew at
-# every use, so the tool that runs is the one the hash names.
+# From cargo-deny's own releases.
 install_cargo_deny() {
   local name hash archive=$TOOLS/cargo-deny.tar.gz
   case $(uname -s)-$(uname -m) in
@@ -351,9 +352,8 @@ install_cargo_deny() {
   esac
   name=cargo-deny-$CARGO_DENY-$name
   mkdir -p "$TOOLS/bin" || return
-  shasum -a 256 -c - <<<"$hash  $archive" >/dev/null 2>&1 || curl -fsSL --retry 3 -o "$archive" \
+  hold_archive "$hash" "$archive" \
     "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY/$name.tar.gz" || return
-  shasum -a 256 -c - <<<"$hash  $archive" || return
   tar -xzf "$archive" -C "$TOOLS/bin" --strip-components 1 "$name/cargo-deny" || return
   check_version cargo-deny "$CARGO_DENY" "$TOOLS/bin/cargo-deny" --version
 }
@@ -371,25 +371,29 @@ install_miniflare() {
   fi
   check_version miniflare "$MINIFLARE" miniflare_version
 }
-# From Bun's own releases, each archive held to its hash.
+# From Bun's own releases.
 install_bun() {
-  local name hash zip=$TOOLS/bun.zip
-  if [ "$("$TOOLS/bin/bun" --version 2>/dev/null)" != "$BUN" ]; then
-    case $(uname -s)-$(uname -m) in
-      Linux-x86_64) name=bun-linux-x64 hash=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e ;;
-      Linux-aarch64) name=bun-linux-aarch64 hash=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159 ;;
-      Darwin-arm64) name=bun-darwin-aarch64 hash=f194c2c97c18cf3b1e55b5be86bcc6f31d8fb614e196da266986df44027e6e67 ;;
-      *) echo "gate: no hash of Bun for $(uname -s)-$(uname -m)" >&2; return 1 ;;
-    esac
-    mkdir -p "$TOOLS/bin" || return
-    curl -fsSL --retry 3 -o "$zip" "https://github.com/oven-sh/bun/releases/download/bun-v$BUN/$name.zip" || return
-    shasum -a 256 -c - <<<"$hash  $zip" || return
-    python3 -I -m zipfile -e "$zip" "$TOOLS" || return
-    mv "$TOOLS/$name/bun" "$TOOLS/bin/bun" || return
-    chmod +x "$TOOLS/bin/bun" || return
-    rm -r "$zip" "${TOOLS:?}/$name" || return
-  fi
+  local name hash archive=$TOOLS/bun.zip
+  case $(uname -s)-$(uname -m) in
+    Linux-x86_64) name=bun-linux-x64 hash=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e ;;
+    Linux-aarch64) name=bun-linux-aarch64 hash=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159 ;;
+    Darwin-arm64) name=bun-darwin-aarch64 hash=f194c2c97c18cf3b1e55b5be86bcc6f31d8fb614e196da266986df44027e6e67 ;;
+    *) echo "gate: no hash of Bun for $(uname -s)-$(uname -m)" >&2; return 1 ;;
+  esac
+  mkdir -p "$TOOLS/bin" || return
+  hold_archive "$hash" "$archive" \
+    "https://github.com/oven-sh/bun/releases/download/bun-v$BUN/$name.zip" || return
+  rm -rf "${TOOLS:?}/$name" "$TOOLS/bin/bun" || return
+  python3 -I -m zipfile -e "$archive" "$TOOLS" || return
+  mv "$TOOLS/$name/bun" "$TOOLS/bin/bun" || return
+  chmod +x "$TOOLS/bin/bun" || return
+  rm -r "${TOOLS:?}/$name" || return
   check_version bun "$BUN" "$TOOLS/bin/bun" --version
+}
+# hold_archive <hash> <file> <url>: the file, fetched where it is not there or is another, held to its hash.
+hold_archive() {
+  shasum -a 256 -c - <<<"$1  $2" >/dev/null 2>&1 || curl -fsSL --retry 3 -o "$2" "$3" || return
+  shasum -a 256 -c - <<<"$1  $2"
 }
 # The reference's repository, at the one commit its client is pinned at.
 install_reference() {
@@ -431,7 +435,7 @@ plan() {
     semver) tools=-semver-checks-$SEMVER_CHECKS ;;
     test) tools=-nextest-$NEXTEST ;;
     wasm32) tools=-worker-build-$WORKER_BUILD ;;
-    reference-client) tools=-bun-$BUN-ts-stack-$(reference_pin) || return ;;
+    reference-client) tools=-bun-archive-$BUN-ts-stack-$(reference_pin) || return ;;
     worker) tools=-nextest-$NEXTEST-worker-build-$WORKER_BUILD-miniflare-$MINIFLARE ;;
   esac
   echo "rust=$RUST"

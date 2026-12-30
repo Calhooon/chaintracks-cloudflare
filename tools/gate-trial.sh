@@ -218,6 +218,7 @@ case "${0##*/} $*" in
   'worker-build --version') echo "$WORKER_BUILD" ;;
   'curl '*index.crates.io/*) echo '{"vers":"0.1.0","yanked":false,"cksum":"'"$CRATE_HASH"'"}' ;;
   'curl '*/cargo-deny-*.tar.gz) if [ "$BROKEN" = archive ]; then echo >"$5"; else cp "$DENY_FILE" "$5"; fi ;;
+  'curl '*/bun-*.zip) if [ "$BROKEN" = bun-archive ]; then echo >"$5"; else cp "$BUN_FILE" "$5"; fi ;;
   'curl '*-0.1.0.crate) if [ "$BROKEN" = published ]; then echo >"$5"; else cp "$CRATE_FILE" "$5"; fi ;;
   'cargo rustdoc '*)
     fails rustdoc 101
@@ -246,12 +247,12 @@ chmod +x "$W/stand-in"
 REAL_GIT=$(command -v git)
 export REAL_GIT
 for tool in cargo node npm curl git; do cp "$W/stand-in" "$W/bin/$tool"; done
-for tool in cargo-nextest cargo-semver-checks worker-build bun; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
+for tool in cargo-nextest cargo-semver-checks worker-build; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
 eval "$(grep -E '^(LIBRARY|NEXTEST|CARGO_DENY|SEMVER_CHECKS|WORKER_BUILD|MINIFLARE|BUN|WORKER_BOUND)=' tools/gate.sh)"
 export LIBRARY NEXTEST CARGO_DENY SEMVER_CHECKS WORKER_BUILD MINIFLARE BUN WORKER_BOUND
 
-# cargo-deny comes from an archive held to its hash: the stand-in's own archive, for the stand-in of curl, and
-# its hash in the script that is tried.
+# cargo-deny and Bun each come from an archive held to its hash: the stand-in's own archives, for the stand-in
+# of curl, and their hashes in the script that is tried.
 for name in $(sed -n '/^install_cargo_deny()/,/^}/s/.* name=\([^ ]*\) hash=.*/\1/p' tools/gate.sh); do
   mkdir -p "$W/deny/cargo-deny-$CARGO_DENY-$name"
   cp "$W/stand-in" "$W/deny/cargo-deny-$CARGO_DENY-$name/cargo-deny"
@@ -259,10 +260,18 @@ done
 DENY_FILE=$W/deny.tar.gz
 export DENY_FILE
 (cd "$W/deny" && tar -czf "$DENY_FILE" cargo-deny-*)
-sed "/^install_cargo_deny()/,/^}/s/hash=[0-9a-f]\{64\}/hash=$(shasum -a 256 "$DENY_FILE" | cut -d' ' -f1)/" \
+for name in $(sed -n '/^install_bun()/,/^}/s/.* name=\([^ ]*\) hash=.*/\1/p' tools/gate.sh); do
+  mkdir -p "$W/bun/$name"
+  cp "$W/stand-in" "$W/bun/$name/bun"
+done
+BUN_FILE=$W/bun.zip
+export BUN_FILE
+(cd "$W/bun" && python3 -I -m zipfile -c "$BUN_FILE" bun-*)
+sed -e "/^install_cargo_deny()/,/^}/s/hash=[0-9a-f]\{64\}/hash=$(shasum -a 256 "$DENY_FILE" | cut -d' ' -f1)/" \
+  -e "/^install_bun()/,/^}/s/hash=[0-9a-f]\{64\}/hash=$(shasum -a 256 "$BUN_FILE" | cut -d' ' -f1)/" \
   tools/gate.sh >"$W/edited"
 cat "$W/edited" >tools/gate.sh
-git commit -qam 'the hash of the stand-in'
+git commit -qam 'the hashes of the stand-ins'
 KIT=$(git rev-parse HEAD)
 
 # A published package, for the stand-in of curl.
@@ -308,6 +317,9 @@ breaks() {
       patch-key) { echo 'patch.crates-io.kept.path = "kept"'; git show HEAD:Cargo.toml; } >Cargo.toml ;;
       replace-table) printf '\n[replace]\n' >>Cargo.toml ;;
       archive) echo >"$W/tools/cargo-deny.tar.gz" ;;
+      bun-archive) echo >"$W/tools/bun.zip" ;;
+      'nothing, but another Bun is cached')
+        printf '#!/bin/sh\n[ "$1" = --version ] || exit 70\necho %s\n' "$BUN" >"$W/tools/bin/bun" ;;
       'nothing, but another tool is cached')
         printf '#!/bin/sh\n[ "$1" = --version ] || exit 70\necho cargo-deny %s\n' "$CARGO_DENY" >"$W/tools/bin/cargo-deny" ;;
     esac
@@ -365,6 +377,8 @@ breaks package 101 package
 breaks worker-build 1 wasm32
 breaks reference 1 reference-client
 breaks reference-regtest 1 reference-client
+breaks bun-archive 1 reference-client
+breaks 'nothing, but another Bun is cached' 0 reference-client
 breaks witness 1 worker
 breaks node 1 worker
 breaks miniflare 1 worker
