@@ -234,12 +234,13 @@ and npm, `semver` and `reference-client` curl and shasum. It installs the other
 tools itself, under the target directory.
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
-each, on pull requests, on main and on a release tag. A pull request to main that
-changes only documents (this page, [RELEASING.md](RELEASING.md), the north star,
-the pages of `docs/` and `changelog.d/`), and takes none away, builds nothing, and every check still reports; every other pull request
-builds whole. Main's own copy of the script decides which files are documents, so
-a change of that list holds once it is merged. `scrub`, which looks for
-identifiers, keys and tokens, runs on all of them.
+each, on pull requests, on a merge queue's groups, on main and on a release tag. A
+pull request to main that changes only documents (this page,
+[RELEASING.md](RELEASING.md), the north star, the pages of `docs/` and
+`changelog.d/`), and takes none away, builds nothing, and every check still
+reports; everything else builds whole. Main's own copy of the script decides which
+files are documents, so a change of that list holds once it is merged. `scrub`,
+which looks for identifiers, keys and tokens, runs on all of them.
 
 A default filter leaves no test out, and a failing test is not retried: the gate
 gives nextest an empty configuration in place of `.config/nextest.toml`. A pull

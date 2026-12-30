@@ -1,4 +1,5 @@
-# The gate of a pull request, of main and of a release tag (release.yml calls this file).
+# The gate of a pull request, of a merge queue's group, of main and of a release tag (release.yml calls
+# this file).
 # Each job sets its tools up and runs the step of its own name in tools/gate.sh, where every command
 # and every pinned version stands. A pull request to the default branch that changes only documents
 # still starts every job, so every check reports; the `docs` step then skips all that follows it.
@@ -7,6 +8,7 @@
 name: ci
 'on':
   pull_request: null
+  merge_group: null
   workflow_call: null
   push:
     branches:
@@ -274,6 +276,6 @@ jobs:
     - *gate
     - name: Scrub the tree and every commit's added lines since the base (since the previous release tag on a tag)
       env:
-        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
         REF_TYPE: ${{ github.ref_type }}
       run: tools/gate.sh scrub

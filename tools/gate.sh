@@ -52,8 +52,9 @@ GATE='^"?((tools|\.github|\.config|\.cargo)(/|"?$)|\.gitmodules"?$|(.*/)?(\.gita
 # The steps. In one of several commands each command but the last ends in `|| return`, so that the
 # first failure is the step's own, whatever the shell's options and however the step is called.
 
-# The tree, and the lines added since the base: a pull request's or a push's base (BASE_SHA), the
-# previous release on a tag, origin/main at a desk; the whole history where that base is not here.
+# The tree, and the lines added since the base: a pull request's, a merge group's or a push's base
+# (BASE_SHA), the previous release on a tag, origin/main at a desk; the whole history where that base
+# is not here.
 step_scrub() {
   local base=${BASE_SHA-origin/main}
   if [ "${REF_TYPE:-}" = tag ]; then
