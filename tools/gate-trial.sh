@@ -7,7 +7,7 @@
 # git it clears every GIT_* variable, whatever a hook or a shell has set, and turns off the caller's
 # own git settings and hooks.
 # Run it after a change of the lists or the rules in tools/gate.sh, or of the deciding steps in ci.yml.
-# It tries what is committed. It needs git and python3, no package.
+# It tries what is committed. It needs git, python3 and shasum, no package.
 set -euo pipefail
 unset "${!GIT_@}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
@@ -133,7 +133,16 @@ case "${0##*/} $*" in
   'cargo clippy '*) fails clippy 101 ;;
   'cargo test '*--doc*) fails doc-test 101 ;;
   'cargo install '*) ;;
-  *' --version') if [[ $0 = *nextest ]]; then echo "release: $NEXTEST"; else echo "$WORKER_BUILD"; fi ;;
+  'cargo-nextest nextest --version') echo "release: $NEXTEST" ;;
+  'cargo-semver-checks semver-checks --version') echo "cargo-semver-checks $SEMVER_CHECKS" ;;
+  'worker-build --version') echo "$WORKER_BUILD" ;;
+  'curl '*index.crates.io/*) echo '{"vers":"0.1.0","yanked":false,"cksum":"'"$CRATE_HASH"'"}' ;;
+  'curl '*-0.1.0.crate) if [ "$BROKEN" = published ]; then echo >"$5"; else cp "$CRATE_FILE" "$5"; fi ;;
+  'cargo rustdoc '*)
+    fails rustdoc 101
+    mkdir -p "$CARGO_TARGET_DIR/doc"
+    echo {} >"$CARGO_TARGET_DIR/doc/$LIBRARY.json" ;;
+  'cargo-semver-checks semver-checks --baseline-rustdoc '*) fails semver-checks 100 ;;
   'cargo-nextest nextest run '*) fails nextest 100; [ -z "${LANE32_WITNESS_FILE:-}" ] || echo {} >"$LANE32_WITNESS_FILE" ;;
   'worker-build '*) fails worker-build 1; [ "$BROKEN" != tracked-file ] || echo >>Cargo.lock ;;
   'npm install '*) ;;
@@ -143,10 +152,18 @@ case "${0##*/} $*" in
 esac
 SH
 chmod +x "$W/stand-in"
-for tool in cargo node npm; do cp "$W/stand-in" "$W/bin/$tool"; done
-for tool in cargo-nextest worker-build; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
-eval "$(grep -E '^(NEXTEST|WORKER_BUILD|MINIFLARE)=' tools/gate.sh)"
-export NEXTEST WORKER_BUILD MINIFLARE
+for tool in cargo node npm curl; do cp "$W/stand-in" "$W/bin/$tool"; done
+for tool in cargo-nextest cargo-semver-checks worker-build; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
+eval "$(grep -E '^(LIBRARY|NEXTEST|SEMVER_CHECKS|WORKER_BUILD|MINIFLARE)=' tools/gate.sh)"
+export LIBRARY NEXTEST SEMVER_CHECKS WORKER_BUILD MINIFLARE
+
+# A published package, for the stand-in of curl.
+mkdir -p "$W/crate-0.1.0"
+echo '[package]' >"$W/crate-0.1.0/Cargo.toml"
+tar -czf "$W/published.crate" -C "$W" crate-0.1.0
+CRATE_FILE=$W/published.crate
+CRATE_HASH=$(shasum -a 256 "$CRATE_FILE" | cut -d' ' -f1)
+export CRATE_FILE CRATE_HASH
 
 # breaks <what fails> <wanted exit> <step> [<step>]
 breaks() {
@@ -169,10 +186,13 @@ breaks() {
 breaks nextest 100 test
 breaks clippy 101 clippy
 breaks fmt 1 fmt
+breaks published 1 semver
+breaks rustdoc 101 semver
+breaks semver-checks 100 semver
 breaks doc-test 101 test
 breaks worker-build 1 wasm32
 breaks node 1 worker
 breaks miniflare 1 worker
 breaks tracked-file 1 wasm32
-breaks nothing 0 fmt clippy test wasm32 worker
+breaks nothing 0 fmt clippy semver test wasm32 worker
 exit "$FAIL"

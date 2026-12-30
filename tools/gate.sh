@@ -8,19 +8,24 @@
 #                                  asks the copy its pull request is to merge into, not its own
 #   tools/gate.sh --gate-changed   true where a pull request changes the gate itself, then the files
 #                                  it changes there, one a line; else false; asked of the same copy
-# It needs git, python3, rustup, and for `worker` Node and npm. The other tools are installed at the
-# versions below into GATE_TOOLS (an absolute path; default: gate-tools in the target directory),
-# never into ~/.cargo.
+# It needs git, python3, rustup, for `worker` Node and npm, for `semver` curl and shasum.
+# The other tools are installed at the versions below into GATE_TOOLS (an absolute path; default:
+# gate-tools in the target directory), never into ~/.cargo.
 set -euo pipefail
+
+# The crate's name on crates.io, and its library's.
+CRATE=bsv-chaintracks-cloudflare
+LIBRARY=rust_chaintracks
 
 # The pinned versions: a change here moves the desk, the hosted jobs and their caches together.
 RUST=1.95.0
 NODE=22 # the hosted jobs' Node; at a desk, this or a later one
 NEXTEST=0.9.150
+SEMVER_CHECKS=0.52.0
 WORKER_BUILD=0.7.5 # goes with the worker crate in Cargo.lock
 MINIFLARE=4.20260426.0
 
-STEPS=(scrub fmt clippy test wasm32 worker)
+STEPS=(scrub fmt clippy semver test wasm32 worker)
 
 # The documents: a pull request to the default branch that changes nothing else builds nothing. An
 # allow list, so a file it does not name builds. No test and no build reads one of these. A change
@@ -59,6 +64,19 @@ step_fmt() {
 step_clippy() {
   cargo clippy --locked --all-targets --all-features -- -D warnings || return
   cargo clippy --locked --all-features --target wasm32-unknown-unknown --lib -- -D warnings
+}
+
+# The crate's public API against the version last published on crates.io, which the log names: a change
+# that breaks a caller fails until the version in Cargo.toml says so. Each side's API is described with
+# its own lock, the published one's from its package.
+step_semver() {
+  local published=$CARGO_TARGET_DIR/published
+  install_semver_checks || return
+  fetch_published "$published" || return
+  describe_api "$published/Cargo.toml" "$CARGO_TARGET_DIR/api-published.json" || return
+  describe_api Cargo.toml "$CARGO_TARGET_DIR/api.json" || return
+  "$TOOLS/bin/cargo-semver-checks" semver-checks \
+    --baseline-rustdoc "$CARGO_TARGET_DIR/api-published.json" --current-rustdoc "$CARGO_TARGET_DIR/api.json"
 }
 
 step_test() {
@@ -124,11 +142,42 @@ build_worker() {
   fi
 }
 
+# fetch_published <folder>: the source of the highest version of the crate on crates.io, withdrawn ones
+# and pre-releases aside, held to the hash the registry's index gives.
+fetch_published() {
+  local index version hash
+  index=$(curl -fsSL --retry 3 "https://index.crates.io/${CRATE:0:2}/${CRATE:2:2}/$CRATE") || return
+  index=$(python3 -c '
+import json, sys
+rows = [r for r in map(json.loads, sys.stdin) if not r["yanked"] and "-" not in r["vers"]]
+last = max(rows, key=lambda r: [int(n) for n in r["vers"].split("+")[0].split(".")])
+print(last["vers"], last["cksum"])' <<<"$index") || return
+  read -r version hash <<<"$index" || return
+  curl -fsSL --retry 3 -o "$1.crate" "https://static.crates.io/crates/$CRATE/$CRATE-$version.crate" || return
+  shasum -a 256 -c - <<<"$hash  $1.crate" || return
+  rm -rf "$1" || return
+  mkdir "$1" || return
+  tar -xzf "$1.crate" -C "$1" --strip-components 1 || return
+  echo "gate: the version last published is $CRATE $version"
+}
+
+# describe_api <manifest> <file>: rustdoc's JSON of the library, with the flags cargo-semver-checks gives.
+# The format is unstable, which RUSTC_BOOTSTRAP lets the pinned compiler write.
+describe_api() {
+  RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --lib --manifest-path "$1" -- -Z unstable-options \
+    --output-format json --document-private-items --document-hidden-items --cap-lints allow || return
+  mv "$CARGO_TARGET_DIR/doc/$LIBRARY.json" "$2"
+}
+
 # Each tool is installed where its version is missing, then asked its version before it is used.
 # cargo install does nothing where its record already names the version asked for.
 install_nextest() {
   cargo install --locked --root "$TOOLS" "cargo-nextest@$NEXTEST" || return
   check_version cargo-nextest "$NEXTEST" "$TOOLS/bin/cargo-nextest" nextest --version
+}
+install_semver_checks() {
+  cargo install --locked --root "$TOOLS" "cargo-semver-checks@$SEMVER_CHECKS" || return
+  check_version cargo-semver-checks "$SEMVER_CHECKS" "$TOOLS/bin/cargo-semver-checks" semver-checks --version
 }
 install_worker_build() {
   cargo install --locked --root "$TOOLS" "worker-build@$WORKER_BUILD" || return
@@ -145,13 +194,14 @@ miniflare_version() {
 }
 
 # check_version <tool> <pinned version> <command that prints the tool's own>: the answer is that
-# version alone, or holds it on a line `release: <version>`, as nextest's does.
+# version alone, or last on its first line, or on a line `release: <version>`, as nextest's is.
 check_version() {
   local tool=$1 pin=$2 have
   shift 2
   have=$("$@") || have=
   have=${have##*release: }
   have=${have%%$'\n'*}
+  have=${have##* }
   if [ "$have" != "$pin" ]; then
     echo "gate: $tool in $TOOLS says it is '$have', not $pin; remove it there, or its cache entry" >&2
     return 1
@@ -164,6 +214,7 @@ check_version() {
 plan() {
   local tools=
   case $1 in
+    semver) tools=-semver-checks-$SEMVER_CHECKS ;;
     test) tools=-nextest-$NEXTEST ;;
     wasm32) tools=-worker-build-$WORKER_BUILD ;;
     worker) tools=-nextest-$NEXTEST-worker-build-$WORKER_BUILD-miniflare-$MINIFLARE ;;

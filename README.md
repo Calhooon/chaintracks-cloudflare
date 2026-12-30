@@ -230,7 +230,8 @@ tools/gate.sh clippy    # one step
 
 It needs git, python3 and rustup, with the Rust version named at the top of the
 script, its wasm32 target, rustfmt and Clippy; the `worker` step also needs Node
-and npm. It installs the other tools itself, under the target directory.
+and npm, and `semver` curl and shasum. It installs the other tools itself, under
+the target directory.
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
 each, on pull requests, on main and on a release tag. A pull request to main that
@@ -253,7 +254,7 @@ changed, push to it again before it is merged.
 
 [tools/gate-trial.sh](tools/gate-trial.sh) shows, without a build, what a hosted
 job decides for each kind of change and that a failed command fails its step. It
-needs git and python3, no package, and works only in a folder it makes.
+needs git, python3 and shasum, no package, and works only in a folder it makes.
 
 The `worker` step writes the chain-event witness, then runs every script of
 [tests](tests) against the compiled Worker. The scripts cover bootstrap, link
@@ -261,6 +262,10 @@ repair, E5 push, event/SSE delivery, health and the outbound fallback rules. The
 event test requires the generated witness; the bootstrap test downloads bulk
 header fixtures. Host tests alone do not establish the compiled Worker's
 behavior.
+
+The `semver` step compares the crate's public API with the version last published
+on crates.io, each side built with its own lock: a change that would break a
+caller fails until the version in `Cargo.toml` says so.
 
 ## Releases
 
