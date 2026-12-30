@@ -61,7 +61,7 @@ fn sync_state_but_the_stamp(db: &SqliteDb) -> Vec<(String, rusqlite::types::Valu
     let mut stmt = conn
         .prepare("SELECT * FROM sync_state WHERE id = 1")
         .unwrap();
-    let names: Vec<String> = stmt.column_names().iter().map(|n| n.to_string()).collect();
+    let names: Vec<String> = stmt.column_names().map(|n| n.to_string()).collect();
     assert!(names.iter().any(|n| n == "last_pass_at"), "{names:?}");
     stmt.query_row([], |r| {
         Ok(names

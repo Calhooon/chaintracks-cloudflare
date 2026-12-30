@@ -123,7 +123,7 @@ impl SqliteDb {
     /// NULL as null.
     fn rows(&self, q: &Query) -> worker::Result<Vec<serde_json::Value>> {
         let mut stmt = self.conn.prepare(q.sql()).map_err(sql_err)?;
-        let names: Vec<String> = stmt.column_names().iter().map(|n| n.to_string()).collect();
+        let names: Vec<String> = stmt.column_names().map(|n| n.to_string()).collect();
         let mut rows = stmt
             .query(rusqlite::params_from_iter(q.params()))
             .map_err(sql_err)?;
@@ -947,7 +947,6 @@ mod tests {
             .prepare("SELECT * FROM sync_state")
             .unwrap()
             .column_names()
-            .iter()
             .map(|c| c.to_string())
             .collect();
         assert!(
