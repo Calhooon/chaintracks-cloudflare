@@ -1,0 +1,3 @@
+[profile.default]
+default-filter = "test(chain_event_tests)"
+retries = 2
