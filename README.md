@@ -272,9 +272,10 @@ behavior.
 The `deny` step holds the lock to the dependency policy, [deny.toml](deny.toml):
 which crates may be used and by whom, which licences, which sources. It judges
 every feature and every member of a workspace. Every package comes from the registry
-or is a member of the workspace: the step names one that comes from a folder outside
-it, and refuses a `[patch]` or `[replace]` table in a manifest. An exception stands in that file with
-its reason; the step refuses a `deny.exceptions.toml`.
+or is a member of the workspace, and the script holds the members' names: the step names
+a package that comes from a folder outside the workspace and a member that is not on
+that list, and refuses a `[patch]` or `[replace]` table in a manifest. An exception to
+the policy stands in `deny.toml` with its reason; the step refuses a `deny.exceptions.toml`.
 `tools/gate.sh advisories` holds the lock to the published security advisories, and
 fails where it cannot read them or the registry's index. It runs before a release
 publishes, which it blocks, and on no pull request.

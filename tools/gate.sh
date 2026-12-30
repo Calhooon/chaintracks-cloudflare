@@ -19,6 +19,10 @@ set -euo pipefail
 CRATE=bsv-chaintracks-cloudflare
 LIBRARY=rust_chaintracks
 
+# The members of the workspace, every one by its name: `deny` fails on one that is not here, and on a name
+# here that is no member. So a folder becomes a member by a change of this file.
+MEMBERS=("$CRATE")
+
 # The pinned versions: a change here moves the desk, the hosted jobs and their caches together.
 RUST=1.95.0
 NODE=22 # the hosted jobs' Node; at a desk, this or a later one
@@ -222,23 +226,30 @@ build_worker() {
 }
 
 # Every package comes from a registry or is a member of the workspace, over every feature and every target:
-# none from a folder outside it, and no manifest holds a [patch] or a [replace] table. (Which registry, and
-# that none comes from git, is deny.toml's `sources`.) It names all it refuses.
+# none from a folder outside it. The members are those that MEMBERS names, no more and no fewer, and no
+# manifest holds a [patch] or a [replace] table. (Which registry, and that none comes from git, is
+# deny.toml's `sources`.) It names all it refuses.
 check_origins() {
   local graph=$CARGO_TARGET_DIR/metadata.json
   cargo metadata --format-version 1 --locked --all-features >"$graph" || return
-  python3 -I - "$graph" <<'PY'
+  python3 -I - "$graph" "${MEMBERS[@]}" <<'PY'
 import json, os, sys, tomllib
 graph = json.load(open(sys.argv[1]))
 members = set(graph['workspace_members'])
 manifests = {os.path.join(graph['workspace_root'], 'Cargo.toml')}
+named, held = set(sys.argv[2:]), set()
 refused = []
 for package in graph['packages']:
     if package['id'] in members:
         manifests.add(package['manifest_path'])
+        held.add(package['name'])
+        if package['name'] not in named:
+            refused.append(f"{package['name']} in {os.path.dirname(package['manifest_path'])} is a member of the workspace "
+                           "that MEMBERS in tools/gate.sh does not name")
     elif package['source'] is None:
         refused.append(f"{package['name']} {package['version']} comes from {os.path.dirname(package['manifest_path'])}: "
                        "a package comes from the registry or is a member of the workspace")
+refused += [f'{name} is no member of the workspace, and MEMBERS in tools/gate.sh names it' for name in sorted(named - held)]
 for manifest in sorted(manifests):
     with open(manifest, 'rb') as file:
         tables = tomllib.load(file)

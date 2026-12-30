@@ -196,14 +196,19 @@ case "${0##*/} $*" in
     echo crate >"$CARGO_TARGET_DIR/package/crate-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml).crate" ;;
   'cargo metadata --format-version 1 --locked --all-features')
     fails metadata 101
-    # The crate here, one from the registry, and one in a folder: a member of the workspace, or no member.
-    member=',"kept"'
-    [ "$BROKEN" != path-crate ] || member=
-    echo '{"workspace_root":"'"$PWD"'","workspace_members":["here"'"$member"'],"packages":[
+    # The crate here and one in a folder, both members of the workspace, and one from the registry.
+    kept='{"id":"kept","name":"kept","version":"0.1.0","source":null,"manifest_path":"'"$PWD"'/kept/Cargo.toml"}'
+    members='"here","kept"' more=,$kept
+    case $BROKEN in
+      path-crate) more+=,${kept//kept/loose} ;;
+      new-member) more+=,${kept//kept/loose} members+=',"loose"' ;;
+      lost-member) more='' members='"here"' ;;
+    esac
+    echo '{"workspace_root":"'"$PWD"'","workspace_members":['"$members"'],"packages":[
       {"id":"here","name":"here","version":"0.1.0","source":null,"manifest_path":"'"$PWD"'/Cargo.toml"},
-      {"id":"registry","name":"other","version":"0.1.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/other/Cargo.toml"},
-      {"id":"kept","name":"kept","version":"0.1.0","source":null,"manifest_path":"'"$PWD"'/kept/Cargo.toml"}]}'
-    mkdir -p kept
+      {"id":"registry","name":"other","version":"0.1.0","source":"registry+https://github.com/rust-lang/crates.io-index","manifest_path":"/other/Cargo.toml"}'"$more"']}'
+    mkdir -p kept loose
+    : >loose/Cargo.toml
     [ "$BROKEN" != member-replace ] || printf '[replace]\n' >kept/Cargo.toml
     [ -e kept/Cargo.toml ] || : >kept/Cargo.toml ;;
   'cargo-deny --version') echo "cargo-deny $CARGO_DENY" ;;
@@ -252,7 +257,7 @@ eval "$(grep -E '^(LIBRARY|NEXTEST|CARGO_DENY|SEMVER_CHECKS|WORKER_BUILD|MINIFLA
 export LIBRARY NEXTEST CARGO_DENY SEMVER_CHECKS WORKER_BUILD MINIFLARE BUN WORKER_BOUND
 
 # cargo-deny and Bun each come from an archive held to its hash: the stand-in's own archives, for the stand-in
-# of curl, and their hashes in the script that is tried.
+# of curl, and their hashes in the script that is tried; there too the names of the stand-in's members.
 for name in $(sed -n '/^install_cargo_deny()/,/^}/s/.* name=\([^ ]*\) hash=.*/\1/p' tools/gate.sh); do
   mkdir -p "$W/deny/cargo-deny-$CARGO_DENY-$name"
   cp "$W/stand-in" "$W/deny/cargo-deny-$CARGO_DENY-$name/cargo-deny"
@@ -269,9 +274,9 @@ export BUN_FILE
 (cd "$W/bun" && python3 -I -m zipfile -c "$BUN_FILE" bun-*)
 sed -e "/^install_cargo_deny()/,/^}/s/hash=[0-9a-f]\{64\}/hash=$(shasum -a 256 "$DENY_FILE" | cut -d' ' -f1)/" \
   -e "/^install_bun()/,/^}/s/hash=[0-9a-f]\{64\}/hash=$(shasum -a 256 "$BUN_FILE" | cut -d' ' -f1)/" \
-  tools/gate.sh >"$W/edited"
+  -e 's/^MEMBERS=.*/MEMBERS=(here kept)/' tools/gate.sh >"$W/edited"
 cat "$W/edited" >tools/gate.sh
-git commit -qam 'the hashes of the stand-ins'
+git commit -qam 'the hashes and the names of the stand-ins'
 KIT=$(git rev-parse HEAD)
 
 # A published package, for the stand-in of curl.
@@ -359,6 +364,8 @@ for file in deny.exceptions.toml .deny.exceptions.toml .cargo/deny.exceptions.to
 done
 breaks metadata 101 deny
 breaks path-crate 1 deny
+breaks new-member 1 deny
+breaks lost-member 1 deny
 breaks patch-table 1 deny
 breaks patch-key 1 deny
 breaks replace-table 1 deny
