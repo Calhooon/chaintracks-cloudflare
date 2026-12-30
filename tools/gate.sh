@@ -25,6 +25,11 @@ SEMVER_CHECKS=0.52.0
 WORKER_BUILD=0.7.5 # goes with the worker crate in Cargo.lock
 MINIFLARE=4.20260426.0
 
+# The most a Worker may weigh, in bytes: 64 MiB of modules before compression, on the paid plan (this
+# Worker's) and the free one alike. The platform sets no bound on the compressed size.
+# https://developers.cloudflare.com/workers/platform/limits/#worker-size (read 2026-12-30)
+WORKER_BOUND=67108864
+
 STEPS=(scrub fmt clippy semver test package wasm32 worker)
 
 # The documents: a pull request to the default branch that changes nothing else builds nothing. An
@@ -104,7 +109,8 @@ step_package() {
 }
 
 step_wasm32() {
-  build_worker
+  build_worker || return
+  check_worker_size
 }
 
 # This repository's own: the compiled Worker under miniflare, with the recorded chain events.
@@ -185,6 +191,18 @@ describe_api() {
   RUSTC_BOOTSTRAP=1 cargo rustdoc --locked --lib --manifest-path "$1" -- -Z unstable-options \
     --output-format json --document-private-items --document-hidden-items --cap-lints allow || return
   mv "$CARGO_TARGET_DIR/doc/$LIBRARY.json" "$2"
+}
+
+# The built Worker's modules, all that a deploy uploads, against WORKER_BOUND.
+check_worker_size() {
+  local size gzip
+  size=$(worker_modules | wc -c) || return
+  gzip=$(worker_modules | gzip -c | wc -c) || return
+  echo "gate: the Worker is $((size)) bytes, of the platform's bound of $WORKER_BOUND; compressed, $((gzip))"
+  [ "$size" -gt 0 ] && [ "$size" -le "$WORKER_BOUND" ]
+}
+worker_modules() {
+  find build -type f \( -name '*.js' -o -name '*.mjs' -o -name '*.wasm' \) -exec cat {} +
 }
 
 # Each tool is installed where its version is missing, then asked its version before it is used.

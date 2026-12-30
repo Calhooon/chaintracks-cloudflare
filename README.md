@@ -267,7 +267,8 @@ The `semver` step compares the crate's public API with the version last publishe
 on crates.io, each side built with its own lock: a change that would break a
 caller fails until the version in `Cargo.toml` says so. The `package`
 step reads what a release would publish: the version's section of the changelog,
-which must say something, the publish dry run, and the package's size.
+which must say something, the publish dry run, and the package's size. The
+`wasm32` step prints the built Worker's size and fails past the platform's bound.
 
 ## Releases
 
