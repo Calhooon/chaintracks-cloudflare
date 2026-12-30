@@ -2,7 +2,7 @@
 # Each job sets its tools up and runs the step of its own name in tools/gate.sh, where every command
 # and every pinned version stands. A pull request to the default branch that changes only documents
 # still starts every job, so every check reports; the `docs` step then skips all that follows it.
-# `scrub` always runs.
+# `scrub` always runs. A pull request that changes the gate itself carries a warning in every job.
 name: ci
 'on':
   pull_request: null
@@ -32,6 +32,7 @@ jobs:
     # Whether only documents changed is answered by the default branch's copy of the script, the
     # first parent of the merge commit. No copy there, a failure, or any answer but `true` builds.
     - &docs
+      name: Does this change only documents?
       id: docs
       shell: bash
       run: |
@@ -42,6 +43,20 @@ jobs:
           only=true
         fi
         echo "only=$only" | tee -a "$GITHUB_OUTPUT"
+    # A warning for the person who reads the pull request; it stops nothing. The base's copy of the
+    # script answers here too, and where it cannot, the warning says so.
+    - &gate
+      name: Does this change the gate?
+      if: github.event_name == 'pull_request'
+      shell: bash
+      run: |
+        answer=$(git cat-file blob 'HEAD^1:tools/gate.sh' | bash -s -- --gate-changed) || answer=
+        read='line by line: tools/gate.sh, .github/, .config/nextest.toml, .gitmodules.'
+        case $answer in
+          false) echo 'The gate is unchanged.' ;;
+          true) echo "::warning title=This pull request changes the gate::Read those files $read" ;;
+          *) echo "::warning title=This pull request may change the gate::Its base could not tell. Read these files $read" ;;
+        esac
     - id: plan
       if: steps.docs.outputs.only != 'true'
       run: tools/gate.sh --plan test >> "$GITHUB_OUTPUT"
@@ -70,6 +85,7 @@ jobs:
       with:
         fetch-depth: 2 # the merge commit and its parents, for the docs step
     - *docs
+    - *gate
     - id: plan
       if: steps.docs.outputs.only != 'true'
       run: tools/gate.sh --plan fmt >> "$GITHUB_OUTPUT"
@@ -93,6 +109,7 @@ jobs:
       with:
         fetch-depth: 2 # the merge commit and its parents, for the docs step
     - *docs
+    - *gate
     - id: plan
       if: steps.docs.outputs.only != 'true'
       run: tools/gate.sh --plan clippy >> "$GITHUB_OUTPUT"
@@ -116,6 +133,7 @@ jobs:
       with:
         fetch-depth: 2 # the merge commit and its parents, for the docs step
     - *docs
+    - *gate
     - id: plan
       if: steps.docs.outputs.only != 'true'
       run: tools/gate.sh --plan wasm32 >> "$GITHUB_OUTPUT"
@@ -144,6 +162,7 @@ jobs:
       with:
         fetch-depth: 2 # the merge commit and its parents, for the docs step
     - *docs
+    - *gate
     - id: plan
       if: steps.docs.outputs.only != 'true'
       run: tools/gate.sh --plan worker >> "$GITHUB_OUTPUT"
@@ -175,6 +194,7 @@ jobs:
     - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       with:
         fetch-depth: 0
+    - *gate
     - name: Scrub the tree and every commit's added lines since the base (since the previous release tag on a tag)
       env:
         BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
