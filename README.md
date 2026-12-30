@@ -240,6 +240,11 @@ builds whole. Main's own copy of the script decides which files are documents, s
 a change of that list holds once it is merged. `scrub`, which looks for
 identifiers, keys and tokens, runs on all of them.
 
+Every test runs once: the gate ignores a default filter and retries nothing,
+whatever a nextest configuration says. A pull request that changes the gate
+itself (the script, `.github/`, `.config/nextest.toml` or `.gitmodules`) carries
+a warning in every check that says to read those files line by line.
+
 The `worker` step writes the chain-event witness, then runs every script of
 [tests](tests) against the compiled Worker. The scripts cover bootstrap, link
 repair, E5 push, event/SSE delivery, health and the outbound fallback rules. The
