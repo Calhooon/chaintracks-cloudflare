@@ -228,10 +228,14 @@ tools/gate.sh --list    # the steps
 tools/gate.sh clippy    # one step
 ```
 
-It needs git, python3 and rustup, with the Rust version named at the top of the
+It needs git, python3 (3.11 or later) and rustup, with the Rust version named at the top of the
 script, its wasm32 target, rustfmt and Clippy; the `worker` step also needs Node
 and npm, `deny`, `semver` and `reference-client` curl and shasum. It installs the other
-tools itself, under the target directory.
+tools itself, under the target directory. cargo-deny and Bun come as release archives:
+the archive is kept, held to the hash in the script and unpacked at every use.
+nextest, cargo-semver-checks and worker-build are built by `cargo install --locked` at
+the version in the script, by the lock each one's own package holds. npm installs
+miniflare at the version in the script.
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
 each, on pull requests, on a merge queue's groups, on main and on a release tag. A
@@ -267,7 +271,9 @@ behavior.
 
 The `deny` step holds the lock to the dependency policy, [deny.toml](deny.toml):
 which crates may be used and by whom, which licences, which sources. It judges
-every feature and every member of a workspace. An exception stands in that file with
+every feature and every member of a workspace. Every package comes from the registry
+or is a member of the workspace: the step names one that comes from a folder outside
+it, and refuses a `[patch]` or `[replace]` table in a manifest. An exception stands in that file with
 its reason; the step refuses a `deny.exceptions.toml`.
 `tools/gate.sh advisories` holds the lock to the published security advisories, and
 fails where it cannot read them or the registry's index. It runs before a release
