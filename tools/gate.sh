@@ -8,8 +8,8 @@
 #                                  asks the copy its pull request is to merge into, not its own
 #   tools/gate.sh --gate-changed   true where a pull request changes the gate itself, then the files
 #                                  it changes there, one a line; else false; asked of the same copy
-# It needs git, python3, rustup, for `worker` Node and npm, for `semver` and `reference-client` curl
-# and shasum.
+# It needs git, python3, rustup, for `worker` Node and npm, for `deny`, `semver` and `reference-client`
+# curl and shasum.
 # The other tools are installed at the versions below into GATE_TOOLS (an absolute path; default:
 # gate-tools in the target directory), never into ~/.cargo.
 set -euo pipefail
@@ -22,6 +22,7 @@ LIBRARY=rust_chaintracks
 RUST=1.95.0
 NODE=22 # the hosted jobs' Node; at a desk, this or a later one
 NEXTEST=0.9.150
+CARGO_DENY=0.20.2 # its archives' hashes stand in install_cargo_deny
 SEMVER_CHECKS=0.52.0
 WORKER_BUILD=0.7.5 # goes with the worker crate in Cargo.lock
 MINIFLARE=4.20260426.0
@@ -32,7 +33,7 @@ BUN=1.5.0 # its archives' hashes stand in install_bun
 # https://developers.cloudflare.com/workers/platform/limits/#worker-size (read 2026-12-30)
 WORKER_BOUND=67108864
 
-STEPS=(scrub fmt clippy semver test package wasm32 reference-client worker)
+STEPS=(scrub fmt deny clippy semver test package wasm32 reference-client worker)
 
 # The documents: a pull request to the default branch that changes nothing else builds nothing. An
 # allow list, so a file it does not name builds. No test and no build reads what one of these says;
@@ -48,9 +49,9 @@ DOCS='^(README|NORTH-STAR|RELEASING)\.md$|^(docs|changelog\.d)/[^/]+\.md$'
 # whole, also where a link or a submodule stands in its place; a file that its tool looks for in
 # every folder is named in every folder. (A quote opens and closes a name that git had to escape.)
 # The settings of Bun (bunfig.toml, .env and its kinds, tsconfig.json, jsconfig.json) and of rustup are
-# here too. cargo-semver-checks has its settings in a manifest, and reads none where it is given two files.
+# here too, and the dependency policy (deny.toml) with the other names cargo-deny knows. cargo-semver-checks has its settings in a manifest, and reads none where it is given two files.
 # A change of this list counts once it is merged.
-GATE='^"?((tools|\.github|\.config|\.cargo)(/|"?$)|(\.gitmodules|bunfig\.toml|\.env(\.[^/]*)?|rust-toolchain(\.toml)?)"?$|(.*/)?(\.gitattributes|\.?(rustfmt|clippy)\.toml|[jt]sconfig\.json)"?$)'
+GATE='^"?((tools|\.github|\.config|\.cargo)(/|"?$)|(\.gitmodules|bunfig\.toml|\.?deny(\.exceptions)?\.toml|\.env(\.[^/]*)?|rust-toolchain(\.toml)?)"?$|(.*/)?(\.gitattributes|\.?(rustfmt|clippy)\.toml|[jt]sconfig\.json)"?$)'
 
 # The steps. In one of several commands each command but the last ends in `|| return`, so that the
 # first failure is the step's own, whatever the shell's options and however the step is called.
@@ -71,6 +72,11 @@ step_scrub() {
 
 step_fmt() {
   cargo fmt --all -- --check
+}
+
+# The dependency policy, deny.toml: which crates, licences and sources the lock may hold.
+step_deny() {
+  check_policy bans licenses sources
 }
 
 # The host's build covers all targets; wasm32's covers the library, as the tests are native.
@@ -205,6 +211,21 @@ build_worker() {
   fi
 }
 
+# check_policy <check> [<check>]: cargo-deny's checks of the lock by deny.toml. The file is given by name,
+# so no other is read in its place. A file of licence exceptions the tool would still add to it, so none
+# may be there: an exception stands in deny.toml.
+check_policy() {
+  local file
+  for file in deny.exceptions.toml .deny.exceptions.toml .cargo/deny.exceptions.toml; do
+    if [ -e "$file" ] || [ -L "$file" ]; then
+      echo "gate: $file would add to the policy; an exception stands in deny.toml, with its reason" >&2
+      return 1
+    fi
+  done
+  install_cargo_deny || return
+  "$TOOLS/bin/cargo-deny" --locked --config deny.toml check "$@"
+}
+
 # fetch_published <folder>: the source of the highest version of the crate on crates.io, withdrawn ones
 # and pre-releases aside, held to the hash the registry's index gives.
 fetch_published() {
@@ -277,6 +298,26 @@ install_nextest() {
   cargo install --locked --root "$TOOLS" "cargo-nextest@$NEXTEST" || return
   check_version cargo-nextest "$NEXTEST" "$TOOLS/bin/cargo-nextest" nextest --version
 }
+# From cargo-deny's own releases, each archive held to its hash.
+install_cargo_deny() {
+  local name hash archive=$TOOLS/cargo-deny.tar.gz
+  if [ "$("$TOOLS/bin/cargo-deny" --version 2>/dev/null)" != "cargo-deny $CARGO_DENY" ]; then
+    case $(uname -s)-$(uname -m) in
+      Linux-x86_64) name=x86_64-unknown-linux-musl hash=9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f ;;
+      Linux-aarch64) name=aarch64-unknown-linux-musl hash=995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d ;;
+      Darwin-arm64) name=aarch64-apple-darwin hash=fe67d82a10d8597a3549364cb733a3f9cc1bfff9031b7ae46384a9f2a72090c3 ;;
+      *) echo "gate: no hash of cargo-deny for $(uname -s)-$(uname -m)" >&2; return 1 ;;
+    esac
+    name=cargo-deny-$CARGO_DENY-$name
+    mkdir -p "$TOOLS/bin" || return
+    curl -fsSL --retry 3 -o "$archive" \
+      "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY/$name.tar.gz" || return
+    shasum -a 256 -c - <<<"$hash  $archive" || return
+    tar -xzf "$archive" -C "$TOOLS/bin" --strip-components 1 "$name/cargo-deny" || return
+    rm "$archive" || return
+  fi
+  check_version cargo-deny "$CARGO_DENY" "$TOOLS/bin/cargo-deny" --version
+}
 install_semver_checks() {
   cargo install --locked --root "$TOOLS" "cargo-semver-checks@$SEMVER_CHECKS" || return
   check_version cargo-semver-checks "$SEMVER_CHECKS" "$TOOLS/bin/cargo-semver-checks" semver-checks --version
@@ -347,6 +388,7 @@ check_version() {
 plan() {
   local tools=
   case $1 in
+    deny) tools=-cargo-deny-$CARGO_DENY ;;
     semver) tools=-semver-checks-$SEMVER_CHECKS ;;
     test) tools=-nextest-$NEXTEST ;;
     wasm32) tools=-worker-build-$WORKER_BUILD ;;

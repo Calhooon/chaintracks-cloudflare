@@ -230,7 +230,7 @@ tools/gate.sh clippy    # one step
 
 It needs git, python3 and rustup, with the Rust version named at the top of the
 script, its wasm32 target, rustfmt and Clippy; the `worker` step also needs Node
-and npm, `semver` and `reference-client` curl and shasum. It installs the other
+and npm, `deny`, `semver` and `reference-client` curl and shasum. It installs the other
 tools itself, under the target directory.
 
 [.github/workflows/ci.yml](.github/workflows/ci.yml) runs the same steps, one job
@@ -246,7 +246,7 @@ A default filter leaves no test out, and a failing test is not retried: the gate
 gives nextest an empty configuration in place of `.config/nextest.toml`, and Bun
 one in place of `bunfig.toml`, with no `.env` file read. A pull request that changes one of the gate's own files carries a warning in every check
 that names the files it changes, to be read line by line. Those files are all of
-`tools/`, `.github/`, `.config/` and `.cargo/`, `.gitmodules`, `bunfig.toml`, the
+`tools/`, `.github/`, `.config/` and `.cargo/`, `.gitmodules`, `bunfig.toml`, `deny.toml`, the
 `.env` files and a Rust toolchain file, and in any folder `.gitattributes`,
 `tsconfig.json`, `jsconfig.json` and the settings of rustfmt and Clippy. The sources, the tests,
 the manifests and the lock are not among them: they are always built whole.
@@ -264,6 +264,10 @@ repair, E5 push, event/SSE delivery, health and the outbound fallback rules. The
 event test requires the generated witness; the bootstrap test downloads bulk
 header fixtures. Host tests alone do not establish the compiled Worker's
 behavior.
+
+The `deny` step holds the lock to the dependency policy, [deny.toml](deny.toml):
+which crates may be used and by whom, which licences, which sources. An exception
+stands in that file with its reason; the step refuses a `deny.exceptions.toml`.
 
 The `semver` step compares the crate's public API with the version last published
 on crates.io, each side built with its own lock: a change that would break a
