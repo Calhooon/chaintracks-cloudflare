@@ -212,6 +212,25 @@ jobs:
         key: ${{ steps.plan.outputs.tools }}
     - run: tools/gate.sh wasm32
       if: steps.docs.outputs.only != 'true'
+  reference-client:
+    name: reference-client
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      with:
+        fetch-depth: 2 # the merge commit and its parents, for the docs step
+    - *docs
+    - *gate
+    - id: plan
+      if: steps.docs.outputs.only != 'true'
+      run: tools/gate.sh --plan reference-client >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      if: steps.docs.outputs.only != 'true'
+      with:
+        path: ${{ env.GATE_TOOLS }}
+        key: ${{ steps.plan.outputs.tools }}
+    - run: tools/gate.sh reference-client
+      if: steps.docs.outputs.only != 'true'
   worker:
     name: worker
     runs-on: ubuntu-latest

@@ -8,7 +8,8 @@
 #                                  asks the copy its pull request is to merge into, not its own
 #   tools/gate.sh --gate-changed   true where a pull request changes the gate itself, then the files
 #                                  it changes there, one a line; else false; asked of the same copy
-# It needs git, python3, rustup, for `worker` Node and npm, for `semver` curl and shasum.
+# It needs git, python3, rustup, for `worker` Node and npm, for `semver` and `reference-client` curl
+# and shasum.
 # The other tools are installed at the versions below into GATE_TOOLS (an absolute path; default:
 # gate-tools in the target directory), never into ~/.cargo.
 set -euo pipefail
@@ -24,13 +25,14 @@ NEXTEST=0.9.150
 SEMVER_CHECKS=0.52.0
 WORKER_BUILD=0.7.5 # goes with the worker crate in Cargo.lock
 MINIFLARE=4.20260426.0
+BUN=1.5.0 # its archives' hashes stand in install_bun
 
 # The most a Worker may weigh, in bytes: 64 MiB of modules before compression, on the paid plan (this
 # Worker's) and the free one alike. The platform sets no bound on the compressed size.
 # https://developers.cloudflare.com/workers/platform/limits/#worker-size (read 2026-12-30)
 WORKER_BOUND=67108864
 
-STEPS=(scrub fmt clippy semver test package wasm32 worker)
+STEPS=(scrub fmt clippy semver test package wasm32 reference-client worker)
 
 # The documents: a pull request to the default branch that changes nothing else builds nothing. An
 # allow list, so a file it does not name builds. No test and no build reads what one of these says;
@@ -113,6 +115,19 @@ step_wasm32() {
   check_worker_size
 }
 
+WITNESS=tests/reference_witness.json
+
+# The reference's own event-feed client, at the commit that tests/reference_client.ts pins, reads the
+# events this service writes: the witness file, which `worker` holds to what the program writes now.
+# Once with mainnet headers, once with regtest's.
+step_reference-client() {
+  install_bun || return
+  install_reference || return
+  export TS_STACK_REPO=$TOOLS/ts-stack
+  "$TOOLS/bin/bun" tests/reference_client.ts "$WITNESS" || return
+  "$TOOLS/bin/bun" tests/reference_client.ts "$WITNESS" --regtest
+}
+
 # This repository's own: the compiled Worker under miniflare, with the recorded chain events.
 step_worker() {
   build_worker || return
@@ -123,6 +138,18 @@ step_worker() {
   LANE32_WITNESS_FILE=$witness run_nextest --lib \
     -E 'test(=chain_event_tests::scenario_announced_nobody_hears_has_a_versioned_reorg)' || return
   test -s "$witness" || return
+  # What the reference's client reads of them, in the form the repository keeps.
+  python3 - "$witness" >"$witness.kept" <<'PY' || return
+import json, sys
+def kept(o):
+    o.pop('chainWork', None)
+    return o
+print(json.dumps(json.load(open(sys.argv[1]), object_hook=kept), indent=1, sort_keys=True))
+PY
+  if ! diff "$WITNESS" "$witness.kept"; then
+    echo "gate: the program writes other events than $WITNESS holds; if that is meant, copy $witness.kept there" >&2
+    return 1
+  fi
   export MINIFLARE_MODULE=$TOOLS/node/node_modules/miniflare/dist/src/index.js
   # worker_events.mjs runs both chain-event feeds itself; the others run under each.
   node tests/worker_events.mjs "$witness" || return
@@ -225,6 +252,37 @@ install_miniflare() {
   fi
   check_version miniflare "$MINIFLARE" miniflare_version
 }
+# From Bun's own releases, each archive held to its hash.
+install_bun() {
+  local name hash zip=$TOOLS/bun.zip
+  if [ "$("$TOOLS/bin/bun" --version 2>/dev/null)" != "$BUN" ]; then
+    case $(uname -s)-$(uname -m) in
+      Linux-x86_64) name=bun-linux-x64 hash=a88270d43012c3dd0bf41f1977af753851c383b179c889ae1dba822c43533b8e ;;
+      Linux-aarch64) name=bun-linux-aarch64 hash=24f0230bcb70747cf48920197a22ba4e057d67636381a3a764b6a77f7062f159 ;;
+      Darwin-arm64) name=bun-darwin-aarch64 hash=f194c2c97c18cf3b1e55b5be86bcc6f31d8fb614e196da266986df44027e6e67 ;;
+      *) echo "gate: no hash of Bun for $(uname -s)-$(uname -m)" >&2; return 1 ;;
+    esac
+    mkdir -p "$TOOLS/bin" || return
+    curl -fsSL --retry 3 -o "$zip" "https://github.com/oven-sh/bun/releases/download/bun-v$BUN/$name.zip" || return
+    shasum -a 256 -c - <<<"$hash  $zip" || return
+    python3 -m zipfile -e "$zip" "$TOOLS" || return
+    mv "$TOOLS/$name/bun" "$TOOLS/bin/bun" || return
+    chmod +x "$TOOLS/bin/bun" || return
+    rm -r "$zip" "${TOOLS:?}/$name" || return
+  fi
+  check_version bun "$BUN" "$TOOLS/bin/bun" --version
+}
+# The reference's repository, at the one commit its client is pinned at.
+install_reference() {
+  local pin repo=$TOOLS/ts-stack
+  pin=$(reference_pin) || return
+  git -C "$repo" cat-file -e "$pin^{commit}" 2>/dev/null && return
+  git init -q "$repo" || return
+  git -C "$repo" fetch -q --depth 1 https://github.com/bsv-blockchain/ts-stack "$pin"
+}
+reference_pin() {
+  sed -n "s/^const pin = '\([0-9a-f]\{40\}\)'$/\1/p" tests/reference_client.ts | grep .
+}
 miniflare_version() {
   node -p 'require(process.argv[1]).version' "$TOOLS/node/node_modules/miniflare/package.json"
 }
@@ -253,6 +311,7 @@ plan() {
     semver) tools=-semver-checks-$SEMVER_CHECKS ;;
     test) tools=-nextest-$NEXTEST ;;
     wasm32) tools=-worker-build-$WORKER_BUILD ;;
+    reference-client) tools=-bun-$BUN-ts-stack-$(reference_pin) || return ;;
     worker) tools=-nextest-$NEXTEST-worker-build-$WORKER_BUILD-miniflare-$MINIFLARE ;;
   esac
   echo "rust=$RUST"
