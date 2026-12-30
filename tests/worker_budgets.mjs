@@ -916,6 +916,78 @@ const checks = {
     }
   },
 
+  async 'odd text in a root question keeps nothing, and the true roots beside it answer true before and after'() {
+    const {mf, ask, entry} = await startKept()
+    const question = (height, query) => `/isValidRootForHeight?height=${height}&${query}`
+    const fresh = answer => !('cf-cache-status' in answer.headers)
+    const kept = answer => answer.headers['cf-cache-status'] === 'HIT'
+    const says = (answer, body, what) => assert.deepEqual([answer.status, String(answer.bytes)], [200, body], what)
+    const own = h => `https://headers.test/__edge/2/root/${h}/${heldRoot(h)}`
+    // Each query as it is sent, at the height `h`; `to` is a neighbour's.
+    const shapes = {
+      'a path step': (h, to) => `root=../${to}/${heldRoot(to)}`,
+      'a path step from the top': (h, to) => `root=../../root/${to}/${heldRoot(to)}`,
+      'a path step with backslashes': (h, to) => `root=..\\${to}\\${heldRoot(to)}`,
+      'a percent-encoded path step': (h, to) => `root=%2e%2e%2f${to}%2f${heldRoot(to)}`,
+      'a path step percent-encoded twice': (h, to) => `root=%252e%252e%252f${to}%252f${heldRoot(to)}`,
+      'a character short': h => `root=${heldRoot(h).slice(1)}`,
+      'a character long': h => `root=${heldRoot(h)}0`,
+      'a character that is not hexadecimal': h => `root=${heldRoot(h).slice(0, 63)}g`,
+      'a 0x before 62 characters': h => `root=0x${heldRoot(h).slice(2)}`,
+      'an empty value': () => 'root=',
+      'a name with no value': () => 'root',
+      'a repeated parameter, odd text then the true root': (h, to) => `root=../${to}/${heldRoot(to)}&root=${heldRoot(h)}`,
+      'a repeated parameter, an empty value then the true root': h => `root=&root=${heldRoot(h)}`,
+    }
+    try {
+      const odd = []
+      for (const [i, [what, query]] of Object.entries(shapes).entries()) {
+        // The height below is asked before and after, the one above after alone.
+        const [below, at, above] = [10, 11, 12].map(h => h + 4 * i)
+        says(await ask(rootAsked(below, heldRoot(below))), VALID, `before ${what}`)
+        for (const to of [below, above]) {
+          const path = question(at, query(at, to))
+          odd.push([what, path])
+          for (const time of ['asked', 'asked again']) {
+            const answer = await ask(path)
+            says(answer, NOT_VALID, `${what}, ${time}`)
+            assert(fresh(answer), `${what}, ${time}: answered from the store`)
+          }
+        }
+        const after = await ask(rootAsked(below, heldRoot(below)))
+        says(after, VALID, `after ${what}`)
+        assert(kept(after), `after ${what}: the kept answer`)
+        for (const h of [at, above]) {
+          const first = await ask(rootAsked(h, heldRoot(h)))
+          says(first, VALID, `after ${what}, first asked`)
+          assert(fresh(first), `after ${what}: nothing stood at the address of ${h}`)
+        }
+      }
+      // The store no longer serves these heights: only a kept answer is given.
+      const db = await mf.getD1Database('DB', 'headers')
+      await db.prepare('UPDATE headers SET is_active = 0 WHERE height BETWEEN 10 AND 99').run()
+      for (const [what, path] of odd) assert.equal((await ask(path)).status, 404, `${what}: no answer was kept`)
+      says(await ask(rootAsked(11, heldRoot(11))), VALID, 'the true root beside them was kept')
+
+      // A root in upper case is the same question as in lower case; the first
+      // of a repeated parameter is the question.
+      const upper = heldRoot(200).toUpperCase()
+      assert.notEqual(upper, heldRoot(200))
+      for (const [h, path] of [[200, rootAsked(200, upper)], [201, question(201, `root=${heldRoot(201)}&root=../202/${heldRoot(202)}`)]]) {
+        const first = await ask(path)
+        says(first, VALID, path)
+        assert(fresh(first), path)
+        says(await entry(own(h)), VALID, `kept at its own address: ${path}`)
+        const plain = await ask(rootAsked(h, heldRoot(h)))
+        says(plain, VALID, path)
+        assert(kept(plain), path)
+      }
+      says(await ask(rootAsked(202, heldRoot(202))), VALID, 'the height the second value names')
+    } finally {
+      await mf.dispose()
+    }
+  },
+
   async 'a kept answer names its own question'() {
     const {mf, ask, entry, keep} = await startKept()
     // What the connection and the clock write is no part of an answer.

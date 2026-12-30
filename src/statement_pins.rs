@@ -397,8 +397,9 @@ fn the_d5_statements_are_the_three_new_literals() {
 }
 
 /// P0-4 (bsv-stack-lean #35, 2026-10-08), storage.rs: the re-validation
-/// state (migration 0008), read once a cron tick, by /getInfo, and by every
-/// route that serves a header or a root (the ceiling).
+/// state (migration 0008), read once a cron tick and by every route that
+/// serves the tip (the ceiling). `/getInfo` reads it with the served height
+/// (`storage::SQL_CEILING_AND_TIP`).
 pub(crate) const P04_VALIDATION_STATE: &str =
     "SELECT validated_height, validated_hash, validation_fault, validation_complete FROM sync_state WHERE id = 1";
 /// P0-4, storage.rs: the re-validation cursor advanced.

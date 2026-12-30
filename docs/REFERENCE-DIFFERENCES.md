@@ -42,8 +42,9 @@ The reference has none of these; a reference client never asks for them.
   `lastPassAt`, `linkState`, `tipAnnounceFailures`, `tipAnnounceStuckTotal`,
   `tipAnnounceSchemaFault`, `liveLagBlocks`, `lastSeenHeight`, `lastSeenAt`,
   `lastSyncError`, `lastSyncErrorAt`, `syncSchemaFault`, `validatedHeight`,
-  `validationComplete`, `validationFault`. `headerCount` is the span of the
-  row ids, equal to the number of header rows while no row is removed.
+  `validationComplete`, `validationFault`, `servedHeight` (the height the
+  routes serve; `heightLive` is the stored tip's). `headerCount` is the span
+  of the row ids, equal to the number of header rows while no row is removed.
 - Routes: `/health`, `/currentHeight`, `/isValidRootForHeight`; the `/v2/`
   and `/chaintracks/v2/` views (`/network`, `/tip`, `/header/height/<h>`,
   `/header/hash/<hash>`, `/headers`, each with `.bin` where it applies, and

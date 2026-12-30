@@ -231,6 +231,8 @@ pub struct PackageInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ChaintracksInfo {
     pub chain: String,
+    /// The reference's `heightLive`: the stored chain's tip. `servedHeight`
+    /// is the height the routes serve.
     pub height_live: u32,
     pub height_bulk: u32,
     /// The span of the row ids: the highest `header_id` less the lowest,
@@ -324,6 +326,11 @@ pub struct ChaintracksInfo {
     pub validation_complete: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation_fault: Option<String>,
+    /// The height of the tip the routes serve (`storage::served_tip`):
+    /// `heightLive` once `validationComplete`, before that at most
+    /// `validatedHeight`. Absent while nothing is served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub served_height: Option<u32>,
 }
 
 #[cfg(test)]
