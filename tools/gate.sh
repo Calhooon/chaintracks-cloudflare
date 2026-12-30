@@ -63,6 +63,9 @@ step_clippy() {
 
 step_test() {
   install_nextest || return
+  echo 'trial: the same nextest with the configuration of the repository'
+  "$TOOLS/bin/cargo-nextest" nextest run --locked --no-fail-fast --test trial_slow_failure && echo 'trial: exit 0' || echo "trial: exit $?"
+  "$TOOLS/bin/cargo-nextest" nextest run --help | grep -A2 -e '--config-file <'
   run_nextest || return
   cargo test --locked --doc
 }
