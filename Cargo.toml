@@ -45,6 +45,10 @@ url = "2"
 # sha256d) and the difficulty rule are bsv-rs's; the caret, one bsv-rs per lock.
 bsv-rs = { version = "0.12.1", default-features = false, features = ["block"] }
 futures-util = "0.3"
+bs58 = { version = "0.5.1", optional = true }
+
+[features]
+trial = ["dep:bs58"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }

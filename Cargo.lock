@@ -118,6 +118,7 @@ dependencies = [
 name = "bsv-chaintracks-cloudflare"
 version = "0.9.1"
 dependencies = [
+ "bs58",
  "bsv-rs",
  "chrono",
  "console_error_panic_hook",
