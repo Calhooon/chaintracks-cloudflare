@@ -32,6 +32,7 @@ jobs:
     # Whether only documents changed is answered by the default branch's copy of the script, the
     # first parent of the merge commit. No copy there, a failure, or any answer but `true` builds.
     - &docs
+      name: Does this change only documents?
       id: docs
       shell: bash
       run: |
@@ -45,6 +46,7 @@ jobs:
     # A warning for the person who reads the pull request; it stops nothing. The base's copy of the
     # script answers here too, and where it cannot, the warning says so.
     - &gate
+      name: Does this change the gate?
       if: github.event_name == 'pull_request'
       shell: bash
       run: |
