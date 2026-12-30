@@ -218,9 +218,9 @@ build_worker() {
   fi
 }
 
-# check_policy <check> [<check>]: cargo-deny's checks of the lock by deny.toml. The file is given by name,
-# so no other is read in its place. A file of licence exceptions the tool would still add to it, so none
-# may be there: an exception stands in deny.toml.
+# check_policy <check> [<check>]: cargo-deny's checks of the lock by deny.toml, over every feature and every
+# member of a workspace. The file is given by name, so no other is read in its place. A file of licence
+# exceptions the tool would still add to it, so none may be there: an exception stands in deny.toml.
 check_policy() {
   local file
   for file in deny.exceptions.toml .deny.exceptions.toml .cargo/deny.exceptions.toml; do
@@ -230,7 +230,7 @@ check_policy() {
     fi
   done
   install_cargo_deny || return
-  "$TOOLS/bin/cargo-deny" --locked --config deny.toml check "$@"
+  "$TOOLS/bin/cargo-deny" --locked --all-features --workspace --config deny.toml check "$@"
 }
 
 # fetch_published <folder>: the source of the highest version of the crate on crates.io, withdrawn ones

@@ -266,8 +266,9 @@ header fixtures. Host tests alone do not establish the compiled Worker's
 behavior.
 
 The `deny` step holds the lock to the dependency policy, [deny.toml](deny.toml):
-which crates may be used and by whom, which licences, which sources. An exception
-stands in that file with its reason; the step refuses a `deny.exceptions.toml`.
+which crates may be used and by whom, which licences, which sources. It judges
+every feature and every member of a workspace. An exception stands in that file with
+its reason; the step refuses a `deny.exceptions.toml`.
 `tools/gate.sh advisories` holds the lock to the published security advisories. It
 runs before a release publishes, which it blocks, and on no pull request.
 
