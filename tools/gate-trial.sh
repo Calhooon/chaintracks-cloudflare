@@ -26,7 +26,7 @@ FAIL=0
 # The text of ci.yml's own two steps. Every job must hold the same text of each, the documents step
 # first after the checkout in all but scrub, and every later step of those must wait on its answer.
 # The file is read by its layout (jobs at two spaces, their steps at four); another layout stops here.
-python3 - "$W" <<'PY'
+python3 -I - "$W" <<'PY'
 import re, sys, textwrap
 text = open('.github/workflows/ci.yml').read().split('\njobs:\n')[1]
 jobs = re.split(r'^  ([\w-]+):\n', text, flags=re.M)[1:]
@@ -118,6 +118,8 @@ trial 'a .gitmodules' 'builds 1 .gitmodules' ': >.gitmodules'
 trial 'two .gitattributes' 'builds 2 .gitattributes, src/.gitattributes' ': >.gitattributes; : >src/.gitattributes'
 trial 'the settings of rustfmt, in two folders' 'builds 2 rustfmt.toml, src/.rustfmt.toml' ': >rustfmt.toml; : >src/.rustfmt.toml'
 trial 'the settings of Clippy, in two folders' 'builds 2 .clippy.toml, src/clippy.toml' ': >.clippy.toml; : >src/clippy.toml'
+trial 'the settings of Bun' 'builds 4 .env, .env.local, bunfig.toml, tests/tsconfig.json' 'for f in .env .env.local bunfig.toml tests/tsconfig.json; do : >$f; done'
+trial 'a toolchain file' 'builds 1 rust-toolchain.toml' ': >rust-toolchain.toml'
 trial 'a page named like a setting' 'nothing same' 'echo line >docs/rustfmt.toml.md'
 trial 'the README, a base without the script' 'builds unknown' "$readme" 'git rm -q tools/gate.sh'
 trial 'the README, a base whose script fails' 'builds unknown' "$readme" 'echo "exit 3" >tools/gate.sh'
@@ -148,12 +150,12 @@ case "${0##*/} $*" in
     fails package 101
     mkdir -p "$CARGO_TARGET_DIR/package"
     echo crate >"$CARGO_TARGET_DIR/package/crate-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml).crate" ;;
-  'cargo install '*) ;;
+  'cargo install '*) [ "$BROKEN" != tree-module ] || echo 'raise SystemExit(1)' | tee json.py >zipfile.py ;;
   'cargo-nextest nextest --version') echo "release: $NEXTEST" ;;
   'cargo-semver-checks semver-checks --version') echo "cargo-semver-checks $SEMVER_CHECKS" ;;
   'bun --version') echo "$BUN" ;;
-  'bun tests/reference_client.ts tests/reference_witness.json') fails reference 1 ;;
-  'bun tests/reference_client.ts tests/reference_witness.json --regtest') fails reference-regtest 1 ;;
+  'bun --config=/dev/null --no-env-file tests/reference_client.ts tests/reference_witness.json') fails reference 1 ;;
+  'bun --config=/dev/null --no-env-file tests/reference_client.ts tests/reference_witness.json --regtest') fails reference-regtest 1 ;;
   'worker-build --version') echo "$WORKER_BUILD" ;;
   'curl '*index.crates.io/*) echo '{"vers":"0.1.0","yanked":false,"cksum":"'"$CRATE_HASH"'"}' ;;
   'curl '*-0.1.0.crate) if [ "$BROKEN" = published ]; then echo >"$5"; else cp "$CRATE_FILE" "$5"; fi ;;
@@ -210,7 +212,7 @@ breaks() {
     BROKEN=$1 PATH=$W/bin:$PATH GITHUB_ACTIONS=true GATE_TOOLS=$W/tools CARGO_TARGET_DIR=$W/target \
       tools/gate.sh "${@:3}" >"$W/log" 2>&1 || code=$?
     answer "set $options, fails: $1" "exit $2" "exit $code"
-    git checkout -q -f --detach "$KIT"
+    git checkout -q -f --detach "$KIT" && git clean -fdq
   done
 }
 
@@ -233,5 +235,6 @@ breaks node 1 worker
 breaks miniflare 1 worker
 breaks tracked-file 1 wasm32
 breaks too-big 1 wasm32
+breaks tree-module 0 semver worker
 breaks nothing 0 fmt clippy semver test package wasm32 reference-client worker
 exit "$FAIL"

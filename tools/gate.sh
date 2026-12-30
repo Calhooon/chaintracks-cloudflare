@@ -46,11 +46,14 @@ DOCS='^(README|NORTH-STAR|RELEASING)\.md$|^(docs|changelog\.d)/[^/]+\.md$'
 # tests/, migrations/ and wrangler.toml are not on it: they are always built whole. A folder is named
 # whole, also where a link or a submodule stands in its place; a file that its tool looks for in
 # every folder is named in every folder. (A quote opens and closes a name that git had to escape.)
+# The settings of Bun (bunfig.toml, .env and its kinds, tsconfig.json, jsconfig.json) and of rustup are
+# here too. cargo-semver-checks has its settings in a manifest, and reads none where it is given two files.
 # A change of this list counts once it is merged.
-GATE='^"?((tools|\.github|\.config|\.cargo)(/|"?$)|\.gitmodules"?$|(.*/)?(\.gitattributes|\.?(rustfmt|clippy)\.toml)"?$)'
+GATE='^"?((tools|\.github|\.config|\.cargo)(/|"?$)|(\.gitmodules|bunfig\.toml|\.env(\.[^/]*)?|rust-toolchain(\.toml)?)"?$|(.*/)?(\.gitattributes|\.?(rustfmt|clippy)\.toml|[jt]sconfig\.json)"?$)'
 
 # The steps. In one of several commands each command but the last ends in `|| return`, so that the
 # first failure is the step's own, whatever the shell's options and however the step is called.
+# python3 is called with -I, so that it takes no module from the tree.
 
 # The tree, and the lines added since the base: a pull request's, a merge group's or a push's base
 # (BASE_SHA), the previous release on a tag, origin/main at a desk; the whole history where that base
@@ -120,13 +123,16 @@ WITNESS=tests/reference_witness.json
 
 # The reference's own event-feed client, at the commit that tests/reference_client.ts pins, reads the
 # events this service writes: the witness file, which `worker` holds to what the program writes now.
-# Once with mainnet headers, once with regtest's.
+# Once with mainnet headers, once with regtest's. Bun is given an empty configuration in place of the
+# repository's bunfig.toml, and reads no .env file.
 step_reference-client() {
+  local bun
   install_bun || return
   install_reference || return
   export TS_STACK_REPO=$TOOLS/ts-stack
-  "$TOOLS/bin/bun" tests/reference_client.ts "$WITNESS" || return
-  "$TOOLS/bin/bun" tests/reference_client.ts "$WITNESS" --regtest
+  bun=("$TOOLS/bin/bun" --config=/dev/null --no-env-file)
+  "${bun[@]}" tests/reference_client.ts "$WITNESS" || return
+  "${bun[@]}" tests/reference_client.ts "$WITNESS" --regtest
 }
 
 # This repository's own: the compiled Worker under miniflare, with the recorded chain events.
@@ -140,7 +146,7 @@ step_worker() {
     -E 'test(=chain_event_tests::scenario_announced_nobody_hears_has_a_versioned_reorg)' || return
   test -s "$witness" || return
   # What the reference's client reads of them, in the form the repository keeps.
-  python3 - "$witness" >"$witness.kept" <<'PY' || return
+  python3 -I - "$witness" >"$witness.kept" <<'PY' || return
 import json, sys
 def kept(o):
     o.pop('chainWork', None)
@@ -199,7 +205,7 @@ build_worker() {
 fetch_published() {
   local index version hash
   index=$(curl -fsSL --retry 3 "https://index.crates.io/${CRATE:0:2}/${CRATE:2:2}/$CRATE") || return
-  index=$(python3 -c '
+  index=$(python3 -I -c '
 import json, sys
 rows = [r for r in map(json.loads, sys.stdin) if not r["yanked"] and "-" not in r["vers"]]
 last = max(rows, key=lambda r: [int(n) for n in r["vers"].split("+")[0].split(".")])
@@ -266,7 +272,7 @@ install_bun() {
     mkdir -p "$TOOLS/bin" || return
     curl -fsSL --retry 3 -o "$zip" "https://github.com/oven-sh/bun/releases/download/bun-v$BUN/$name.zip" || return
     shasum -a 256 -c - <<<"$hash  $zip" || return
-    python3 -m zipfile -e "$zip" "$TOOLS" || return
+    python3 -I -m zipfile -e "$zip" "$TOOLS" || return
     mv "$TOOLS/$name/bun" "$TOOLS/bin/bun" || return
     chmod +x "$TOOLS/bin/bun" || return
     rm -r "$zip" "${TOOLS:?}/$name" || return
