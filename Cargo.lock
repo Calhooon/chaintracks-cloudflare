@@ -123,7 +123,7 @@ dependencies = [
  "console_error_panic_hook",
  "futures-util",
  "getrandom 0.2.17",
- "hex",
+ "hex 0.4.3 (git+https://github.com/KokaKiwi/rust-hex?rev=b2b4370b5bf021b98ee7adc92233e8de3f2de792)",
  "js-sys",
  "rusqlite",
  "serde",
@@ -152,7 +152,7 @@ dependencies = [
  "ecdsa",
  "futures",
  "getrandom 0.4.4",
- "hex",
+ "hex 0.4.3 (registry+https://github.com/rust-lang/crates.io-index)",
  "hmac",
  "k256",
  "num-traits",
@@ -586,6 +586,11 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hex"
+version = "0.4.3"
+source = "git+https://github.com/KokaKiwi/rust-hex?rev=b2b4370b5bf021b98ee7adc92233e8de3f2de792#b2b4370b5bf021b98ee7adc92233e8de3f2de792"
 
 [[package]]
 name = "hmac"
