@@ -21,7 +21,7 @@ jobs:
           fetch-depth: 0
       - name: Check version and main ancestry
         run: |
-          python3 - <<'PY'
+          python3 -I - <<'PY'
           import os, tomllib
           version = tomllib.load(open("Cargo.toml", "rb"))["package"]["version"]
           assert os.environ["GITHUB_REF_NAME"] == f"v{version}", "tag must equal the manifest version"
@@ -39,8 +39,22 @@ jobs:
     permissions:
       contents: read
 
+  # The advisories against the lock, asked on the day of the release: a finding stops it here.
+  advisories:
+    name: cargo deny check advisories
+    needs: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - id: plan
+        run: tools/gate.sh --plan advisories >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # v1
+        with:
+          toolchain: ${{ steps.plan.outputs.rust }}
+      - run: tools/gate.sh advisories
+
   publish:
-    needs: [version, ci]
+    needs: [version, ci, advisories]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -58,7 +72,7 @@ jobs:
         id: auth
       - name: Publish (skipped when the index already holds this version, so a re-run of the tag's workflow stays green)
         run: |
-          NAME=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import sys,json; print(json.load(sys.stdin)["packages"][0]["name"])')
+          NAME=$(cargo metadata --no-deps --format-version 1 | python3 -I -c 'import sys,json; print(json.load(sys.stdin)["packages"][0]["name"])')
           VERSION="${GITHUB_REF_NAME#v}"
           if curl -fsS "https://crates.io/api/v1/crates/$NAME/$VERSION" -A "$NAME release workflow" >/dev/null 2>&1; then
             echo "$NAME $VERSION is already on crates.io; nothing to publish"

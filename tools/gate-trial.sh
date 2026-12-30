@@ -124,6 +124,8 @@ trial 'two .gitattributes' 'builds 2 .gitattributes, src/.gitattributes' ': >.gi
 trial 'the settings of rustfmt, in two folders' 'builds 2 rustfmt.toml, src/.rustfmt.toml' ': >rustfmt.toml; : >src/.rustfmt.toml'
 trial 'the settings of Clippy, in two folders' 'builds 2 .clippy.toml, src/clippy.toml' ': >.clippy.toml; : >src/clippy.toml'
 trial 'the settings of Bun' 'builds 4 .env, .env.local, bunfig.toml, tests/tsconfig.json' 'for f in .env .env.local bunfig.toml tests/tsconfig.json; do : >$f; done'
+trial 'the dependency policy' 'builds 1 deny.toml' 'echo "# line" >>deny.toml'
+trial 'other names of the policy' 'builds 3 .cargo/deny.toml, .deny.toml, deny.exceptions.toml' 'mkdir -p .cargo; for f in .cargo/deny.toml .deny.toml deny.exceptions.toml; do : >$f; done'
 trial 'a toolchain file' 'builds 1 rust-toolchain.toml' ': >rust-toolchain.toml'
 trial 'a page named like a setting' 'nothing same' 'echo line >docs/rustfmt.toml.md'
 trial 'the README, a base without the script' 'builds unknown' "$readme" 'git rm -q tools/gate.sh'
@@ -192,6 +194,9 @@ case "${0##*/} $*" in
     fails package 101
     mkdir -p "$CARGO_TARGET_DIR/package"
     echo crate >"$CARGO_TARGET_DIR/package/crate-$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml).crate" ;;
+  'cargo-deny --version') echo "cargo-deny $CARGO_DENY" ;;
+  'cargo-deny --locked --all-features --workspace --config deny.toml check bans licenses sources') fails deny 4 ;;
+  'cargo-deny --locked --all-features --workspace --config deny.toml check --deny index-failure advisories') fails advisories 1 ;;
   'cargo install '*) [ "$BROKEN" != tree-module ] || echo 'raise SystemExit(1)' | tee json.py >zipfile.py ;;
   'cargo-nextest nextest --version') echo "release: $NEXTEST" ;;
   'cargo-semver-checks semver-checks --version') echo "cargo-semver-checks $SEMVER_CHECKS" ;;
@@ -200,6 +205,7 @@ case "${0##*/} $*" in
   'bun --config=/dev/null --no-env-file tests/reference_client.ts tests/reference_witness.json --regtest') fails reference-regtest 1 ;;
   'worker-build --version') echo "$WORKER_BUILD" ;;
   'curl '*index.crates.io/*) echo '{"vers":"0.1.0","yanked":false,"cksum":"'"$CRATE_HASH"'"}' ;;
+  'curl '*/cargo-deny-*.tar.gz) if [ "$BROKEN" = archive ]; then echo >"$5"; else cp "$DENY_FILE" "$5"; fi ;;
   'curl '*-0.1.0.crate) if [ "$BROKEN" = published ]; then echo >"$5"; else cp "$CRATE_FILE" "$5"; fi ;;
   'cargo rustdoc '*)
     fails rustdoc 101
@@ -229,8 +235,23 @@ REAL_GIT=$(command -v git)
 export REAL_GIT
 for tool in cargo node npm curl git; do cp "$W/stand-in" "$W/bin/$tool"; done
 for tool in cargo-nextest cargo-semver-checks worker-build bun; do cp "$W/stand-in" "$W/tools/bin/$tool"; done
-eval "$(grep -E '^(LIBRARY|NEXTEST|SEMVER_CHECKS|WORKER_BUILD|MINIFLARE|BUN|WORKER_BOUND)=' tools/gate.sh)"
-export LIBRARY NEXTEST SEMVER_CHECKS WORKER_BUILD MINIFLARE BUN WORKER_BOUND
+eval "$(grep -E '^(LIBRARY|NEXTEST|CARGO_DENY|SEMVER_CHECKS|WORKER_BUILD|MINIFLARE|BUN|WORKER_BOUND)=' tools/gate.sh)"
+export LIBRARY NEXTEST CARGO_DENY SEMVER_CHECKS WORKER_BUILD MINIFLARE BUN WORKER_BOUND
+
+# cargo-deny comes from an archive held to its hash: the stand-in's own archive, for the stand-in of curl, and
+# its hash in the script that is tried.
+for name in $(sed -n '/^install_cargo_deny()/,/^}/s/.* name=\([^ ]*\) hash=.*/\1/p' tools/gate.sh); do
+  mkdir -p "$W/deny/cargo-deny-$CARGO_DENY-$name"
+  cp "$W/stand-in" "$W/deny/cargo-deny-$CARGO_DENY-$name/cargo-deny"
+done
+DENY_FILE=$W/deny.tar.gz
+export DENY_FILE
+(cd "$W/deny" && tar -czf "$DENY_FILE" cargo-deny-*)
+sed "/^install_cargo_deny()/,/^}/s/hash=[0-9a-f]\{64\}/hash=$(shasum -a 256 "$DENY_FILE" | cut -d' ' -f1)/" \
+  tools/gate.sh >"$W/edited"
+cat "$W/edited" >tools/gate.sh
+git commit -qam 'the hash of the stand-in'
+KIT=$(git rev-parse HEAD)
 
 # A published package, for the stand-in of curl.
 mkdir -p "$W/crate-0.1.0"
@@ -261,7 +282,7 @@ export API
 
 # breaks <what fails> <wanted exit> <step> [<step>]
 breaks() {
-  local options code
+  local options code file
   for options in -euo -uo; do
     git checkout -q -f "$KIT" -- .
     if [ "$options" = -uo ]; then
@@ -269,6 +290,12 @@ breaks() {
       cat "$W/edited" >tools/gate.sh
       git commit -qam options
     fi
+    case $1 in
+      *' is there') file=${1#nothing, but }; mkdir -p .cargo; : >"${file% is there}" ;;
+      archive) echo >"$W/tools/cargo-deny.tar.gz" ;;
+      'nothing, but another tool is cached')
+        printf '#!/bin/sh\n[ "$1" = --version ] || exit 70\necho cargo-deny %s\n' "$CARGO_DENY" >"$W/tools/bin/cargo-deny" ;;
+    esac
     code=0
     BROKEN=$1 PATH=$W/bin:$PATH GITHUB_ACTIONS=true GATE_TOOLS=$W/tools CARGO_TARGET_DIR=$W/target \
       tools/gate.sh "${@:3}" >"$W/log" 2>&1 || code=$?
@@ -290,9 +317,19 @@ says nothing semver 'gate: public items: 3 in the published version, 3 here'
 says no-api semver 'gate: public items: 0 in the published version, 0 here'
 says no-api semver 'gate: this crate exports nothing, so the comparison is empty'
 
+# The advisories are a release's: called by name, and no step of a pull request.
+answer 'advisories among the steps' 0 "$(tools/gate.sh --list | grep -cx advisories || true)"
+
 breaks nextest 100 test
 breaks clippy 101 clippy
 breaks fmt 1 fmt
+breaks deny 4 deny
+breaks advisories 1 advisories
+for file in deny.exceptions.toml .deny.exceptions.toml .cargo/deny.exceptions.toml; do
+  breaks "nothing, but $file is there" 1 deny
+done
+breaks archive 1 deny
+breaks 'nothing, but another tool is cached' 0 deny advisories
 breaks published 1 semver
 breaks rustdoc 101 semver
 breaks semver-checks 100 semver
@@ -311,5 +348,5 @@ breaks miniflare 1 worker
 breaks tracked-file 1 wasm32
 breaks too-big 1 wasm32
 breaks tree-module 0 semver worker
-breaks nothing 0 fmt clippy semver test package wasm32 reference-client worker
+breaks nothing 0 fmt deny advisories clippy semver test package wasm32 reference-client worker
 exit "$FAIL"
